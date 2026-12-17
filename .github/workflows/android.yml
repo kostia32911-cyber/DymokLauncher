@@ -31,9 +31,12 @@ jobs:
           "$tools/zipalign" -c -v 4 unsigned.apk
           "$tools/aapt" dump badging unsigned.apk | tee badging.txt
           grep -F "package: name='com.dymok.launcher'" badging.txt
-          grep -F "versionName='1.2'" badging.txt
+          grep -F "versionName='2.0'" badging.txt
           grep -F "launchable-activity: name='com.dymok.lauher.SetupActivity'" badging.txt
-          ! grep -E "application-debuggable|uses-permission:" badging.txt
+          grep -F "versionCode='4'" badging.txt
+          grep -F "uses-permission: name='android.permission.SET_WALLPAPER'" badging.txt
+          if grep -F "application-debuggable" badging.txt; then exit 1; fi
+          if grep -E '^uses-permission' badging.txt | grep -vF "'android.permission.SET_WALLPAPER'"; then exit 1; fi
           sha256sum unsigned.apk
       - uses: actions/upload-artifact@v4
         with:

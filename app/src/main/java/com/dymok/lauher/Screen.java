@@ -17,6 +17,34 @@ abstract class Screen extends Activity {
     int theme, accent;
     FrameLayout base;
     LinearLayout body;
+    WallpaperLayer wallpaper;
+    private boolean foreground;
+
+    @Override protected void onResume() {
+        super.onResume();
+        foreground=true;
+        if(wallpaper!=null) wallpaper.resume();
+    }
+    @Override protected void onPause() {
+        foreground=false;
+        if(wallpaper!=null) wallpaper.pause();
+        super.onPause();
+    }
+    @Override protected void onDestroy() {
+        if(wallpaper!=null) wallpaper.release();
+        super.onDestroy();
+    }
+    GradientDrawable glass(int radius) {return glassPanel(radius,prefs.getInt("glass",65));}
+    GradientDrawable glassPanel(int radius,int strength) {
+        int f=Math.max(0,Math.min(100,strength));
+        if(prefs.getBoolean("eco",false)||f==0)return shape(0xf0202037,radius,false);
+        int start=(246-f)<<24 | Color.rgb(32+f/2,31+f/2,52+f/2)&0xffffff;
+        int middle=(248-f)<<24 | 0x19192e;
+        int end=(250-f)<<24 | 0x111225;
+        GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{start,middle,end});
+        g.setCornerRadius(dp(radius));g.setStroke(Math.max(1,dp(1)),Color.argb(18+f,240,240,255));
+        return g;
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -32,7 +60,15 @@ abstract class Screen extends Activity {
         base=new FrameLayout(this);
         base.setBackgroundColor(0xff100f1f);
         base.addView(new SmokeBackdrop(this,theme),new FrameLayout.LayoutParams(-1,-1));
+        if(wallpaper!=null)wallpaper.release();
+        boolean lock=this instanceof LockActivity || ((this instanceof WallpaperEditor || this instanceof ClockEditor)
+                    && getIntent().getBooleanExtra("lock",false));
+        wallpaper=new WallpaperLayer(this,lock);
+        base.addView(wallpaper,new FrameLayout.LayoutParams(-1,-1));
+        if(foreground)wallpaper.resume();
         body=column();
+        if(!(this instanceof MainActivity || this instanceof LockActivity || this instanceof WallpaperEditor
+                || this instanceof ClockEditor))body.setBackgroundColor(0x65101225);
         base.addView(body,new FrameLayout.LayoutParams(-1,-1));
         body.setOnApplyWindowInsetsListener((v,i)->{
             if (Build.VERSION.SDK_INT>=30) {

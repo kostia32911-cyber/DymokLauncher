@@ -15,18 +15,26 @@ import com.dymok.lauher.AppCatalog.Entry;
 
 public class MainActivity extends Screen {
     private AppCatalog catalog;
-    private List<Entry> apps=new ArrayList<>(),pins=new ArrayList<>();
-    private boolean drawer,loaded,watching;
+    private List<Entry> allApps=new ArrayList<>(), apps=new ArrayList<>(), pins=new ArrayList<>();
+    private boolean drawer,secret,loaded,watching,screenReceiver,welcome;
     private GridAdapter gridAdapter;
     private EditText search;
     private TextView empty;
-    private LinearLayout homeGrid;
     private GridView grid;
+    private ScrollView desktop;
     private long refreshed;
-    private float startX, startY;
+    private int page, pages=1;
+    private Map<String,?> snapshot;
+    private AlertDialog folderDialog;
     private final BroadcastReceiver changes=new BroadcastReceiver() {
         @Override public void onReceive(Context c,Intent intent) {
             catalog.invalidate();reload();
+        }
+    };
+    private final BroadcastReceiver screenOff=new BroadcastReceiver(){
+        @Override public void onReceive(Context c,Intent i){
+            welcome=prefs.getBoolean("welcome",false);
+            if(secret) home();
         }
     };
 
@@ -36,8 +44,15 @@ public class MainActivity extends Screen {
         canvas();
         if(Build.VERSION.SDK_INT>=33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::back);
+        if(state!=null)page=state.getInt("page",0);
         if(state!=null && state.getBoolean("drawer")) openDrawer(state.getString("q",""));
         else home();
+        try {
+            IntentFilter f=new IntentFilter(Intent.ACTION_SCREEN_OFF);
+            if(Build.VERSION.SDK_INT>=33)registerReceiver(screenOff,f,Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(screenOff,f);
+            screenReceiver=true;
+        }catch(RuntimeException ignored){}
         reload();
     }
     @Override protected void onStart(){
@@ -53,132 +68,212 @@ public class MainActivity extends Screen {
         }catch(RuntimeException ignored){}
         if(loaded && SystemClock.elapsedRealtime()-refreshed>15000)reload();
     }
+    @Override protected void onResume(){
+        super.onResume();
+        if(snapshot!=null && !snapshot.equals(prefs.getAll())){
+            if(theme!=prefs.getInt("theme",0)) canvas();
+            applyCatalog();
+            if(drawer) openDrawer(search.getText().toString());
+            else home();
+        }
+        if(welcome) {
+            welcome=false;
+            if(prefs.getBoolean("welcome",false)){
+                home();startActivity(new Intent(this,LockActivity.class));
+            }
+        }
+    }
+    @Override protected void onPause(){
+        if(secret)home();
+        snapshot=prefs.getAll();
+        super.onPause();
+    }
     @Override protected void onStop(){
         if(watching){unregisterReceiver(changes);watching=false;}
         super.onStop();
     }
-    @Override protected void onDestroy(){catalog.close();super.onDestroy();}
+    @Override protected void onDestroy(){
+        if(screenReceiver)unregisterReceiver(screenOff);
+        if(folderDialog!=null)folderDialog.dismiss();
+        catalog.close();super.onDestroy();
+    }
     @Override protected void onSaveInstanceState(Bundle state){
-        state.putBoolean("drawer",drawer);
-        if(search!=null)state.putString("q",search.getText().toString());
+        state.putInt("page",page);
+        state.putBoolean("drawer",drawer&&!secret);
+        if(search!=null&&!secret)state.putString("q",search.getText().toString());
         super.onSaveInstanceState(state);
     }
-    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);home();}
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);page=0;home();}
     @Override public void onBackPressed(){back();}
     private void back(){
         if(drawer)home();
+        else if(page!=0)turn(0);
         else if(!getIntent().hasCategory(Intent.CATEGORY_HOME))finish();
     }
     private int columns(){return prefs.getInt("columns",4);}
+    private int capacity(){return columns()*prefs.getInt("rows",3);}
     private void reload() {
         catalog.read(list->{
             refreshed=SystemClock.elapsedRealtime();
-            loaded=true;
-            apps=list;
-            String saved=prefs.getString("pins",null);
-            pins=new ArrayList<>();
-            if(saved==null && !apps.isEmpty()){
-                pins=catalog.initial(apps);save();
-            }else if(saved!=null){
-                Map<String,Entry> index=new HashMap<>();
-                for(Entry e:apps)index.put(e.id.flattenToString(),e);
-                for(String id:saved.split("\\|")){
-                    Entry e=index.get(id);if(e!=null && !pins.contains(e))pins.add(e);
-                }
-            }
-            if(drawer)filter();else populate();
+            loaded=true;allApps=list;applyCatalog();
+            if(drawer)filter();else home();
         });
+    }
+    private boolean hidden(Entry e){
+        return prefs.getStringSet("hidden",Collections.emptySet()).contains(e.id.getPackageName());
+    }
+    private void applyCatalog(){
+        apps=new ArrayList<>();
+        for(Entry e:allApps)if(!hidden(e))apps.add(e);
+        String saved=prefs.getString("pins",null);
+        pins=new ArrayList<>();
+        if(saved==null && !apps.isEmpty()){
+            pins=catalog.initial(apps);save();
+        }else if(saved!=null){
+            Map<String,Entry> index=new HashMap<>();
+            for(Entry e:allApps)index.put(e.id.flattenToString(),e);
+            for(String id:saved.split("\\|")){
+                Entry e=index.get(id);if(e!=null && !pins.contains(e))pins.add(e);
+            }
+        }
     }
     private void save(){
         List<String> ids=new ArrayList<>();
         for(Entry e:pins)ids.add(e.id.flattenToString());
         prefs.edit().putString("pins",TextUtils.join("|",ids)).apply();
     }
-
+    private String folder(Entry e){return prefs.getString("folder."+e.id.flattenToString(),"");}
+    private String folderName(String id){return prefs.getString("name."+id,"Папка");}
+    private final class Slot{
+        String id;
+        List<Entry> members=new ArrayList<>();
+        Slot(String id,Entry first){this.id=id;members.add(first);}
+        String label(){return id.isEmpty()?members.get(0).label:folderName(id);}
+    }
+    private final ArrayList<Slot> slots=new ArrayList<>();
+    private int dockSize;
+    private void layoutPins(){
+        slots.clear();
+        Map<String,Slot> groups=new LinkedHashMap<>();
+        for(Entry e:pins) {
+            if(hidden(e))continue;
+            String id=folder(e);
+            if(!id.isEmpty()&&groups.containsKey(id))groups.get(id).members.add(e);
+            else {
+                Slot s=new Slot(id,e);
+                slots.add(s);if(!id.isEmpty())groups.put(id,s);
+            }
+        }
+        dockSize=prefs.getBoolean("dock",true)?Math.min(slots.size(),prefs.getInt("dockCount",4)):0;
+        pages=Math.max(1,(slots.size()-dockSize+capacity()-1)/capacity());
+        if(loaded) page=Math.max(0,Math.min(pages-1,page));
+    }
     private void home(){
+        if(folderDialog!=null){folderDialog.dismiss();folderDialog=null;}
         if(search!=null){
             InputMethodManager im=getSystemService(InputMethodManager.class);
             if(im!=null)im.hideSoftInputFromWindow(search.getWindowToken(),0);
         }
-        search=null;grid=null;gridAdapter=null;empty=null;
+        if(secret)getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        secret=false;search=null;grid=null;gridAdapter=null;empty=null;
         drawer=false;body.removeAllViews();body.setBackgroundColor(Color.TRANSPARENT);
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
-        scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout content=column();pad(content,14,8);
-        scroll.addView(content,new ScrollView.LayoutParams(-1,-2));
-        body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout header=row();
-        TextView date=new TextClock(this);
-        ((TextClock)date).setFormat12Hour("EEEE, d MMMM");
-        ((TextClock)date).setFormat24Hour("EEEE, d MMMM");
-        date.setTextColor(LIGHT);date.setTextSize(15);date.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-        date.setPadding(dp(9),0,0,0);
-        header.addView(date,new LinearLayout.LayoutParams(0,-2,1));
-        TextView options=text("Настроить",14,LIGHT,true);pad(options,16,8);
-        touch(options,0x24ffffff,22,true);options.setOnClickListener(v->customize());
-        header.addView(options,box(-2,dp(46),0));
-        content.addView(header,box(-1,-2,4));
-        spacer(content,0.42f);
-        TextClock clock=new TextClock(this);
-        clock.setFormat12Hour("HH:mm");clock.setFormat24Hour("HH:mm");
-        clock.setTextColor(LIGHT);clock.setGravity(Gravity.CENTER);
-        clock.setTypeface(Typeface.create("sans-serif-light",Typeface.NORMAL));
-        clock.setLetterSpacing(-0.055f);
-        clock.setTextSize(Math.min(86f, getResources().getConfiguration().screenWidthDp*0.215f)/
-                Math.max(1f,getResources().getConfiguration().fontScale));
-        clock.setIncludeFontPadding(false);
-        clock.setShadowLayer(dp(9),0,1,0x42000000);
-        if(prefs.getBoolean("clock",true))content.addView(clock,box(-1,-2,12));
-        spacer(content,1.9f);
-        homeGrid=column();content.addView(homeGrid,box(-1,-2,22));
-        populate();
-        LinearLayout actions=row();pad(actions,18,14);
-        Button all=button("Все приложения",true);
-        all.setOnClickListener(v->openDrawer(""));
-        actions.addView(all,new LinearLayout.LayoutParams(0,-2,1));
-        LinearLayout.LayoutParams p=box(-2,-2,0);p.leftMargin=dp(10);
-        Button find=button("Поиск",false);
-        find.setOnClickListener(v->{
-            openDrawer("");search.requestFocus();
-            EditText field=search;
-            field.post(()->{if(field==search)getSystemService(InputMethodManager.class).showSoftInput(field,InputMethodManager.SHOW_IMPLICIT);});
-        });
-        actions.addView(find,p);
-        body.addView(actions,box(-1,-2,0));
-        content.setOnLongClickListener(v->{customize();return true;});
-    }
-    private void populate(){
-        if(homeGrid==null || drawer)return;
-        homeGrid.removeAllViews();
-        if(pins.isEmpty()){
-            TextView hint=text(!loaded?"Загрузка…":apps.isEmpty()?"Обновить список приложений":
-                "Удерживай значок в списке приложений, чтобы закрепить его здесь",14,LIGHT,false);
-            pad(hint,18,20);touch(hint,0x50121224,22,true);
-            hint.setOnClickListener(v->{if(apps.isEmpty())reload();else openDrawer("");});
-            homeGrid.addView(hint,box(-1,-2,0));return;
+        layoutPins();
+        desktop=new ScrollView(this);desktop.setFillViewport(true);
+        desktop.setVerticalScrollBarEnabled(false);
+        LinearLayout content=column();pad(content,12,4);
+        desktop.addView(content,new ScrollView.LayoutParams(-1,-2));
+        body.addView(desktop,new LinearLayout.LayoutParams(-1,0,1));
+        content.setOnLongClickListener(v->{settings();return true;});
+        spacer(content,0.44f);
+        if(prefs.getBoolean("clock",true)){
+            ClockFace face=new ClockFace(this,false);
+            int height=Math.max(138,Math.min(218,getResources().getConfiguration().screenHeightDp/3));
+            content.addView(face,box(-1,dp(height),0));
+            face.setOnLongClickListener(v->{go(ClockEditor.class);return true;});
         }
-        int cols=columns();
-        for(int i=0;i<pins.size();i+=cols){
-            LinearLayout row=row();
-            for(int j=0;j<cols;j++){
-                View v=i+j<pins.size()?tile(pins.get(i+j),true):new Space(this);
-                row.addView(v,new LinearLayout.LayoutParams(0,-2,1));
+        spacer(content,1.3f);
+        if(loaded && slots.size()==dockSize){
+            TextView hint=text("Удерживай значок в списке приложений, чтобы закрепить его здесь",14,LIGHT,false);
+            pad(hint,18,16);hint.setBackground(glass(24));hint.setOnClickListener(v->openDrawer(""));
+            content.addView(hint,box(-1,-2,0));
+        }
+        int first=dockSize+page*capacity(),limit=Math.min(slots.size(),first+capacity());
+        for(int i=first;i<limit;i+=columns()){
+            LinearLayout strip=row();
+            for(int j=0;j<columns();j++){
+                View view=i+j<limit?slotView(slots.get(i+j),false):new Space(this);
+                strip.addView(view,new LinearLayout.LayoutParams(0,-2,1));
             }
-            homeGrid.addView(row,box(-1,-2,4));
+            content.addView(strip,box(-1,-2,3));
+        }
+        spacer(content,0.3f);
+        LinearLayout actions=row();actions.setGravity(Gravity.CENTER);
+        TextView all=text("Все приложения",14,LIGHT,true);pad(all,17,9);all.setMinHeight(dp(44));all.setBackground(glass(23));
+        all.setOnClickListener(v->openDrawer(""));actions.addView(all);
+        TextView find=text("Поиск",14,LIGHT,true);pad(find,17,9);find.setMinHeight(dp(44));find.setBackground(glass(23));
+        find.setOnClickListener(v->findApps());
+        LinearLayout.LayoutParams fp=box(-2,-2,0);fp.leftMargin=dp(8);actions.addView(find,fp);
+        LinearLayout.LayoutParams ap=box(-1,-2,2);ap.bottomMargin=dp(10);body.addView(actions,ap);
+        if(pages>1){
+            TextView count=text("‹    "+(page+1)+"  /  "+pages+"    ›",14,LIGHT,true);
+            count.setContentDescription("Обзор страниц");count.setOnClickListener(v->overview());count.setMinHeight(dp(34));
+            body.addView(count,box(-1,-2,0));
+        }
+        if(dockSize>0){
+            LinearLayout dock=row();dock.setBackground(glass(32));pad(dock,6,6);
+            for(int i=0;i<dockSize;i++)dock.addView(slotView(slots.get(i),true),new LinearLayout.LayoutParams(0,-2,1));
+            LinearLayout.LayoutParams lp=box(-1,-2,0);
+            lp.leftMargin=lp.rightMargin=dp(14);lp.bottomMargin=dp(10);body.addView(dock,lp);
         }
     }
-    private LinearLayout tile(Entry app,boolean home){
+
+    private int iconPx(int n){
+        return dp(Math.min(prefs.getInt("iconSize",54),Math.max(28,(getResources().getConfiguration().screenWidthDp-44)/n-8)));
+    }
+    private ImageView image(Entry e,int size){
+        ImageView icon=new ImageView(this);
+        int radius=Math.min(size/2,dp(prefs.getInt("iconRadius",16)));
+        icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        icon.setBackground(shape(0x10ffffff,prefs.getInt("iconRadius",16),false));
+        icon.setOutlineProvider(new ViewOutlineProvider(){
+            @Override public void getOutline(View view,Outline out){out.setRoundRect(0,0,view.getWidth(),view.getHeight(),radius);}
+        });
+        icon.setClipToOutline(true);catalog.icon(e,icon);return icon;
+    }
+    private TextView caption(String label){
+        TextView t=text(label,12,LIGHT,false);t.setSingleLine(true);t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setShadowLayer(dp(4),0,1,0xff0a0817);return t;
+    }
+    private LinearLayout slotView(Slot slot,boolean dock){
+        Entry e=slot.members.get(0);
+        if(slot.id.isEmpty())return tile(e,true,dock);
+        LinearLayout item=column();item.setGravity(Gravity.CENTER);pad(item,2,7);
+        item.setContentDescription("Папка "+slot.label());
+        int side=iconPx(dock?dockSize:columns());
+        LinearLayout mosaic=column();mosaic.setGravity(Gravity.CENTER);
+        mosaic.setBackground(glassPanel(17,prefs.getInt("folderGlass",65)));
+        for(int i=0;i<4;i+=2){
+            LinearLayout r=row();
+            for(int j=i;j<i+2;j++){
+                int length=(int)(side*.37f);
+                View child=j<slot.members.size()?image(slot.members.get(j),length):new Space(this);
+                LinearLayout.LayoutParams lp=box(length,length,0);lp.setMargins(2,2,2,2);r.addView(child,lp);
+            }
+            mosaic.addView(r,box(-2,-2,0));
+        }
+        item.addView(mosaic,box(side,side,0));
+        if(!dock&&prefs.getBoolean("labels",true))item.addView(caption(slot.label()),box(-1,-2,5));
+        touch(item,0,16,false);
+        item.setOnClickListener(v->folderPopup(slot));
+        item.setOnLongClickListener(v->{nameFolder(slot.id,null);return true;});
+        return item;
+    }
+    private LinearLayout tile(Entry app,boolean home,boolean dock){
         LinearLayout item=column();item.setGravity(Gravity.CENTER);pad(item,2,7);
         item.setContentDescription(app.label);
-        ImageView icon=new ImageView(this);
-        int size=dp(Math.min(54,Math.max(34,(getResources().getConfiguration().screenWidthDp-36)/columns()-14)));
-        item.addView(icon,box(size,size,0));catalog.icon(app,icon);
-        if(!home || prefs.getBoolean("labels",true)){
-            TextView t=text(app.label,12,LIGHT,false);
-            t.setSingleLine(true);t.setEllipsize(TextUtils.TruncateAt.END);
-            t.setShadowLayer(dp(3),0,1,0xff0a0817);
-            item.addView(t,box(-1,-2,5));
-        }
+        int size=iconPx(dock?dockSize:columns());
+        item.addView(image(app,size),box(size,size,0));
+        if(!dock&&(!home||prefs.getBoolean("labels",true)))item.addView(caption(app.label),box(-1,-2,5));
         if(home){
             touch(item,0,16,false);
             item.setOnClickListener(v->launch(app));
@@ -186,36 +281,125 @@ public class MainActivity extends Screen {
         }
         return item;
     }
+    private void go(Class<?> activity){startActivity(new Intent(this,activity));}
+    private void settings(){
+        startActivity(new Intent(this,SetupActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP));
+    }
     private void launch(Entry e){
+        if(!secret&&hidden(e))return;
+        if(folderDialog!=null)folderDialog.dismiss();
         try {
-            startActivity(Intent.makeMainActivity(e.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
+            if(getPackageName().equals(e.id.getPackageName()))settings();
+            else startActivity(Intent.makeMainActivity(e.id).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));
             if(drawer)home();
         }catch(RuntimeException error){note("Не удалось открыть приложение");reload();}
     }
-    private void options(Entry e){
-        int idx=pins.indexOf(e);
-        List<String> items=new ArrayList<>();
-        items.add(idx<0?"Закрепить на рабочем столе":"Убрать с рабочего стола");
-        if(idx>0)items.add("Переместить в начало");
-        items.add("О приложении");
-        new AlertDialog.Builder(this).setTitle(e.label).setItems(items.toArray(new String[0]),(d,n)->{
-            if(n==items.size()-1){
-                try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+e.id.getPackageName())));}
-                catch(RuntimeException ex){note("Настройки недоступны");}
-                return;
+    private void folderPopup(Slot slot){
+        LinearLayout panel=column();pad(panel,16,16);
+        panel.setBackground(glassPanel(28,prefs.getInt("folderGlass",65)));
+        TextView heading=text(slot.label(),21,LIGHT,true);pad(heading,4,9);panel.addView(heading,box(-1,-2,0));
+        for(int i=0;i<slot.members.size();i+=3){
+            LinearLayout strip=row();
+            for(int j=0;j<3;j++){
+                View v=i+j<slot.members.size()?tile(slot.members.get(i+j),true,false):new Space(this);
+                strip.addView(v,new LinearLayout.LayoutParams(0,-2,1));
             }
+            panel.addView(strip,box(-1,-2,4));
+        }
+        Button edit=button("Изменить название",false);
+        edit.setOnClickListener(v->{folderDialog.dismiss();nameFolder(slot.id,null);});
+        panel.addView(edit,box(-1,-2,8));
+        Button add=button("Добавить приложения",true);
+        add.setOnClickListener(v->{folderDialog.dismiss();fillFolder(slot);});
+        panel.addView(add,box(-1,-2,8));
+        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
+        folderDialog=new AlertDialog.Builder(this).setView(scroll).create();
+        folderDialog.show();
+        folderDialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+    }
+    private void fillFolder(Slot slot){
+        ArrayList<Entry> list=new ArrayList<>(apps);list.removeAll(slot.members);
+        if(list.isEmpty()){note("Все приложения уже в папке");return;}
+        String[] labels=new String[list.size()];boolean[] checked=new boolean[list.size()];
+        for(int i=0;i<labels.length;i++)labels[i]=list.get(i).label;
+        new AlertDialog.Builder(this).setTitle(slot.label()).setMultiChoiceItems(labels,checked,(d,n,on)->checked[n]=on)
+            .setNegativeButton("Отмена",null).setPositiveButton("Добавить",(d,n)->{
+                SharedPreferences.Editor editor=prefs.edit();
+                for(int i=0;i<checked.length;i++)if(checked[i]){
+                    Entry e=list.get(i);if(!pins.contains(e))pins.add(e);
+                    editor.putString("folder."+e.id.flattenToString(),slot.id);
+                }
+                editor.apply();save();home();
+            }).show();
+    }
+    private void assign(Entry e,String id){
+        if(!pins.contains(e))pins.add(e);
+        prefs.edit().putString("folder."+e.id.flattenToString(),id).apply();
+        save();layoutPins();if(!drawer)home();else note("Рабочий стол обновлён");
+    }
+    private void nameFolder(String id,Entry entry){
+        EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Название папки");
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(32)});
+        if(entry==null)input.setText(folderName(id));
+        new AlertDialog.Builder(this).setTitle(entry==null?"Название":"Новая папка").setView(input)
+            .setNegativeButton("Отмена",null).setPositiveButton("Готово",(d,n)->{
+                String name=input.getText().toString().trim();
+                prefs.edit().putString("name."+id,name.isEmpty()?"Папка":name).apply();
+                if(entry!=null)assign(entry,id);else home();
+            }).show();
+    }
+    private void folders(Entry e){
+        layoutPins();List<String> names=new ArrayList<>(),ids=new ArrayList<>();
+        names.add("+   Создать папку");
+        for(Slot s:slots)if(!s.id.isEmpty()){names.add(s.label());ids.add(s.id);}
+        if(ids.isEmpty()){nameFolder(UUID.randomUUID().toString(),e);return;}
+        new AlertDialog.Builder(this).setTitle("Добавить в папку").setItems(names.toArray(new String[0]),
+            (d,n)->{if(n==0)nameFolder(UUID.randomUUID().toString(),e);else assign(e,ids.get(n-1));}).show();
+    }
+    private void options(Entry e){
+        if(secret)return;
+        if(folderDialog!=null)folderDialog.dismiss();
+        int idx=pins.indexOf(e);
+        LinkedHashMap<String,Runnable> items=new LinkedHashMap<>();
+        items.put(idx<0?"Закрепить на рабочем столе":"Убрать с рабочего стола",()->{
+            if(idx<0)pins.add(e);else pins.remove(e);
+            prefs.edit().remove("folder."+e.id.flattenToString()).apply();
+            save();if(!drawer)home();else note(idx<0?"Закреплено":"Убрано с рабочего стола");
+        });
+        if(idx!=0||!folder(e).isEmpty())items.put(prefs.getBoolean("dock",true)?"В начало дока":"В начало",()->{
+            pins.remove(e);pins.add(0,e);assign(e,"");
+        });
+        if(idx>=0)items.put("Переместить в конец",()->{pins.remove(e);pins.add(e);assign(e,"");});
+        if(!folder(e).isEmpty())items.put("Вынести из папки",()->assign(e,""));
+        items.put("Добавить в папку",()->folders(e));
+        items.put("Изменить значок",()->startActivity(new Intent(this,IconEditor.class).putExtra("package",e.id.getPackageName())));
+        if(!getPackageName().equals(e.id.getPackageName()))items.put("Скрыть приложение",()->{
+            String gesture=CustomizeActivity.SECRET[prefs.getInt("secret",0)];
+            new AlertDialog.Builder(this).setTitle("Скрыть в Dымке?").setMessage("Жест на рабочем столе для открытия списка\n"+gesture+
+                "\n\nВ настройках Android приложение останется видимым.").setNegativeButton("Отмена",null).setPositiveButton("Скрыть",(d,n)->{
+                    Set<String> copy=new HashSet<>(prefs.getStringSet("hidden",Collections.emptySet()));copy.add(e.id.getPackageName());
+                    prefs.edit().putStringSet("hidden",copy).apply();applyCatalog();if(drawer)filter();else home();
+                }).show();
+        });
+        items.put("О приложении",()->{
+            try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+e.id.getPackageName())));}
+            catch(RuntimeException ex){note("Настройки недоступны");}
+        });
+        String[] labels=items.keySet().toArray(new String[0]);
+        new AlertDialog.Builder(this).setTitle(e.label).setItems(labels,(d,n)->{
             if(!apps.contains(e)){note("Список обновился, выбери значок ещё раз");return;}
-            if(n==1){pins.remove(e);pins.add(0,e);}
-            else if(idx<0){pins.add(e);note("Закреплено");}
-            else {pins.remove(e);note("Убрано с рабочего стола");}
-            save();
-            if(!drawer)populate();
+            items.get(labels[n]).run();
         }).show();
     }
+    private void findApps(){
+        openDrawer("");search.requestFocus();
+        EditText field=search;
+        field.post(()->{if(field==search)getSystemService(InputMethodManager.class).showSoftInput(field,InputMethodManager.SHOW_IMPLICIT);});
+    }
     private void openDrawer(String query){
-        drawer=true; homeGrid=null; body.removeAllViews();body.setBackgroundColor(0xe5101022);
+        drawer=true; desktop=null; body.removeAllViews();body.setBackgroundColor(0xe5101022);
         LinearLayout title=row();pad(title,14,8);
-        TextView heading=text("Приложения",24,LIGHT,true);heading.setGravity(Gravity.START);
+        TextView heading=text(secret?"Скрытые":"Приложения",24,LIGHT,true);heading.setGravity(Gravity.START);
         heading.setPadding(dp(6),0,0,0);
         title.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         TextView close=text("Закрыть",14,accent,true);pad(close,10,6);touch(close,0,16,false);
@@ -227,7 +411,7 @@ public class MainActivity extends Screen {
         search.setMinHeight(dp(50));search.setImeOptions(EditorInfo.IME_ACTION_SEARCH|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         LinearLayout.LayoutParams fp=box(-1,-2,0);fp.leftMargin=fp.rightMargin=dp(16);
         body.addView(search,fp);
-        TextView tip=text("Удерживай значок, чтобы закрепить его",13,DIM,false);pad(tip,6,9);
+        TextView tip=text(secret?"Список закроется при выходе":"Удерживай значок для настройки",13,DIM,false);pad(tip,6,9);
         body.addView(tip,box(-1,-2,0));
         grid=new GridView(this);grid.setNumColumns(columns());grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setPadding(dp(12),0,dp(12),dp(10));grid.setVerticalSpacing(dp(4));
@@ -248,15 +432,15 @@ public class MainActivity extends Screen {
             public void afterTextChanged(Editable value){}
             public void onTextChanged(CharSequence t,int a,int b,int c){filter();}
         });
-        search.setText(query);
-        filter();
+        search.setSaveEnabled(false);search.setText(query);
+        filter();animatePage(0,30);
     }
     private void filter(){
         if(!drawer||gridAdapter==null)return;
         String q=search.getText().toString().trim().toLowerCase(Locale.ROOT);
         gridAdapter.filtered.clear();
-        for(Entry e:apps)if(e.query.contains(q))gridAdapter.filtered.add(e);
-        empty.setText(!loaded?"Загрузка…":q.isEmpty()?"Обновить список":"Ничего не найдено. Сбросить поиск");
+        for(Entry e:allApps)if(hidden(e)==secret&&e.query.contains(q))gridAdapter.filtered.add(e);
+        empty.setText(!loaded?"Загрузка…":q.isEmpty()?(secret?"Нет скрытых приложений":"Обновить список"):"Ничего не найдено. Сбросить поиск");
         gridAdapter.notifyDataSetChanged();grid.setSelection(0);
     }
     private final class GridAdapter extends BaseAdapter {
@@ -266,7 +450,7 @@ public class MainActivity extends Screen {
         public long getItemId(int i){return i;}
         public View getView(int i,View recycled,ViewGroup parent){
             Entry e=getItem(i);
-            if(recycled==null)return tile(e,false);
+            if(recycled==null)return tile(e,false,false);
             LinearLayout row=(LinearLayout)recycled;
             row.setContentDescription(e.label);
             catalog.icon(e,(ImageView)row.getChildAt(0));
@@ -275,50 +459,103 @@ public class MainActivity extends Screen {
         }
     }
 
-    private void customize(){
-        LinearLayout panel=column();pad(panel,20,8);
-        LinearLayout swatches=row();
-        for(int i=0;i<TINT.length;i++){
-            int choice=i;
-            TextView swatch=text(i==theme?"✓":"",20,INK,true);
-            swatch.setContentDescription(NAMES[i]);swatch.setSelected(i==theme);
-            touch(swatch,TINT[i],30,false);
-            swatch.setOnClickListener(v->{prefs.edit().putInt("theme",choice).apply();canvas();home();customDialog.dismiss();});
-            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(44),1);
-            p.setMargins(dp(3),dp(4),dp(3),dp(4));swatches.addView(swatch,p);
-        }
-        panel.addView(text("Тема · "+NAMES[theme],15,DIM,false),box(-1,-2,0));
-        panel.addView(swatches,box(-1,-2,10));
-        Button cols=button("Столбцы · "+columns(),false);
-        cols.setOnClickListener(v->{int next=columns()==5?3:columns()+1;
-            prefs.edit().putInt("columns",next).apply();cols.setText("Столбцы · "+next);home();});
-        panel.addView(cols,box(-1,-2,14));
-        for(String key:new String[]{"clock","labels"}){
-            Switch toggle=new Switch(this);toggle.setText(key.equals("clock")?"Часы":"Подписи значков");
-            toggle.setTextColor(LIGHT);toggle.setTextSize(16);toggle.setChecked(prefs.getBoolean(key,true));
-            toggle.setOnCheckedChangeListener((btn,value)->{prefs.edit().putBoolean(key,value).apply();home();});
-            panel.addView(toggle,box(-1,dp(52),2));
-        }
-        Button setup=button("Выбор домашнего экрана",false);
-        setup.setOnClickListener(v->{customDialog.dismiss();startActivity(new Intent(this,SetupActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP));});
-        panel.addView(setup,box(-1,-2,8));
-        ScrollView scroll=new ScrollView(this);scroll.addView(panel);
-        customDialog=new AlertDialog.Builder(this).setTitle("Оформление").setView(scroll).setPositiveButton("Готово",null).create();
-        customDialog.show();
+    private void animatePage(int horizontal,int vertical){
+        int duration=prefs.getInt("motion",220);
+        body.animate().cancel();body.setAlpha(1);body.setTranslationX(0);body.setTranslationY(0);
+        if(prefs.getBoolean("eco",false)||duration<=0)return;
+        body.setTranslationX(dp(horizontal));body.setTranslationY(dp(vertical));body.setAlpha(.68f);
+        body.animate().translationX(0).translationY(0).alpha(1).setDuration(duration)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
     }
-    private AlertDialog customDialog;
-    @Override public boolean dispatchTouchEvent(MotionEvent event){
-        if(!drawer) {
-            if(event.getActionMasked()==MotionEvent.ACTION_DOWN){
-                startX=event.getX();startY=event.getY();
-            }else if(event.getActionMasked()==MotionEvent.ACTION_UP && startY-event.getY()>dp(92)
-                    && Math.abs(startX-event.getX())<dp(55) && !body.getChildAt(0).canScrollVertically(1)
-                    && body.getChildAt(0).getScrollY()==0){
-                MotionEvent cancel=MotionEvent.obtain(event);cancel.setAction(MotionEvent.ACTION_CANCEL);
-                super.dispatchTouchEvent(cancel);cancel.recycle();openDrawer("");return true;
-            }
+    private void turn(int target){
+        if(target>=pages){openDrawer("");return;}
+        if(target<0)target=pages-1;
+        int direction=target>page?1:-1;page=target;home();animatePage(direction*70,0);
+    }
+    private void overview(){
+        String[] list=new String[pages+1];
+        for(int i=0;i<pages;i++){
+            int first=dockSize+i*capacity();
+            list[i]=(i==page?"✓   ":"")+"Страница "+(i+1)+(first<slots.size()?"  ·  "+slots.get(first).label():"");
         }
-        return super.dispatchTouchEvent(event);
+        list[pages]="Все приложения";
+        new AlertDialog.Builder(this).setTitle("Обзор страниц").setItems(list,(d,n)->turn(n))
+            .setPositiveButton("Оформление",(d,n)->go(CustomizeActivity.class)).show();
+    }
+    private void perform(String key,int fallback){
+        switch(prefs.getInt(key,fallback)){
+            case 0:openDrawer("");break;
+            case 1:go(ShadeActivity.class);break;
+            case 2:findApps();break;
+            case 3:if(page>0&&key.equals("swipeRight"))turn(page-1);else go(WidgetsActivity.class);break;
+            case 4:turn(page+1);break;
+            case 5:turn(page-1);break;
+            case 6:settings();break;
+            case 7:go(LockActivity.class);break;
+            case 8:overview();break;
+        }
+    }
+    private float x0,y0,midX,midY,span,tapX,tapY;
+    private long lastTap;
+    private boolean multi,consume,canUp,canDown;
+    private float distance(MotionEvent e){
+        return (float)Math.hypot(e.getX(1)-e.getX(0),e.getY(1)-e.getY(0));
+    }
+    private void cancel(MotionEvent e){
+        MotionEvent c=MotionEvent.obtain(e);c.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(c);c.recycle();
+    }
+    @Override public boolean dispatchTouchEvent(MotionEvent e){
+        int a=e.getActionMasked();
+        if(a==MotionEvent.ACTION_DOWN){
+            consume=multi=false;
+            x0=e.getX();y0=e.getY();
+            canUp=desktop==null||!desktop.canScrollVertically(1);
+            canDown=desktop==null||!desktop.canScrollVertically(-1);
+        }
+        if(consume)return true;
+        if(drawer)return super.dispatchTouchEvent(e);
+        if(a==MotionEvent.ACTION_POINTER_DOWN){
+            lastTap=0;
+            if(e.getPointerCount()!=2){consume=true;return true;}
+            multi=true;midX=(e.getX(0)+e.getX(1))/2;midY=(e.getY(0)+e.getY(1))/2;span=distance(e);
+            cancel(e);return true;
+        }
+        if(multi){
+            if(a==MotionEvent.ACTION_POINTER_UP&&e.getPointerCount()==2){
+                consume=true;
+                float dx=(e.getX(0)+e.getX(1))/2-midX,dy=(e.getY(0)+e.getY(1))/2-midY;
+                float moved=(float)Math.hypot(dx,dy),diff=span-distance(e);
+                if(diff>dp(40)&&diff>moved){perform("pinch",8);return true;}
+                int direction=-1;
+                if(moved>dp(56))direction=Math.abs(dx)>Math.abs(dy)?(dx<0?2:3):(dy<0?0:1);
+                else if(moved<dp(18)&&Math.abs(diff)<dp(20)&&e.getEventTime()-e.getDownTime()<400)direction=4;
+                if(direction==prefs.getInt("secret",0)){
+                    secret=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);openDrawer("");
+                }
+            }
+            return true;
+        }
+        if(a==MotionEvent.ACTION_UP){
+            float dx=e.getX()-x0,dy=e.getY()-y0;
+            if(Math.abs(dx)>dp(64)&&Math.abs(dx)>1.3f*Math.abs(dy)){
+                cancel(e);lastTap=0;
+                if(dx<0)perform("swipeLeft",4);else perform("swipeRight",3);
+                return true;
+            }
+            if(Math.abs(dy)>dp(65)&&Math.abs(dy)>1.3f*Math.abs(dx)&&(dy<0?canUp:canDown)){
+                cancel(e);lastTap=0;
+                if(dy<0)perform("swipeUp",0);else perform("swipeDown",1);
+                return true;
+            }
+            if(Math.hypot(dx,dy)<dp(14)&&e.getEventTime()-e.getDownTime()<230){
+                if(lastTap!=0&&e.getEventTime()-lastTap<ViewConfiguration.getDoubleTapTimeout()&&
+                       Math.hypot(x0-tapX,y0-tapY)<dp(36)){
+                    lastTap=0;cancel(e);perform("doubleTap",2);return true;
+                }
+                lastTap=e.getEventTime();tapX=x0;tapY=y0;
+            }else lastTap=0;
+        }
+        return super.dispatchTouchEvent(e);
     }
 }

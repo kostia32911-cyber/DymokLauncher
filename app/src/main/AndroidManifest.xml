@@ -1,9 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.SET_WALLPAPER"/>
     <queries>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
     </queries>
-    <application android:theme="@style/AppTheme" android:label="Dымок lauher 1.2"
+    <application android:theme="@style/AppTheme" android:label="Dымок"
         android:icon="@mipmap/ic_dymok" android:roundIcon="@mipmap/ic_dymok"
         android:allowBackup="false" android:supportsRtl="true">
         <activity android:name="com.dymok.lauher.SetupActivity" android:exported="true"
@@ -22,5 +23,20 @@
                 <category android:name="android.intent.category.DEFAULT"/>
             </intent-filter>
         </activity>
+        <activity android:name="com.dymok.lauher.ClockEditor" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name="com.dymok.lauher.WallpaperEditor" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name="com.dymok.lauher.LockActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name="com.dymok.lauher.ShadeActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name="com.dymok.lauher.CustomizeActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name="com.dymok.lauher.HiddenActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name="com.dymok.lauher.IconEditor" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <activity android:name="com.dymok.lauher.WidgetsActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+        <service android:name="com.dymok.lauher.DymokNotifications"
+            android:label="Dымок · Уведомления" android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
+        </service>
     </application>
 </manifest>

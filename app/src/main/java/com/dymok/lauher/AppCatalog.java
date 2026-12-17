@@ -8,6 +8,8 @@ import android.net.Uri;
 import android.provider.MediaStore;
 import android.util.LruCache;
 import android.widget.ImageView;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.text.Collator;
 import java.util.*;
 import java.util.concurrent.*;
@@ -28,7 +30,10 @@ final class AppCatalog {
         }
     }
 
-    private final MainActivity owner;
+    private final Screen owner;
+    private final File iconDir;
+    private final AtomicInteger iconGeneration=new AtomicInteger();
+    private int revision;
     private final PackageManager pm;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ExecutorService icons=Executors.newFixedThreadPool(2);
@@ -38,8 +43,10 @@ final class AppCatalog {
     private final AtomicInteger generation=new AtomicInteger();
     private final int iconPx;
     private boolean closed;
-    AppCatalog(MainActivity owner) {
+    AppCatalog(Screen owner) {
         this.owner=owner; pm=owner.getPackageManager();
+        iconDir=directory(owner);
+        revision=owner.prefs.getInt("iconsRev",0);
         iconPx=Math.min(owner.dp(62),180);
     }
     void read(Consumer<List<Entry>> callback) {
@@ -52,7 +59,7 @@ final class AppCatalog {
                 Intent main=new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
                 for (ResolveInfo item:pm.queryIntentActivities(main,0)) {
                     ActivityInfo info=item.activityInfo;
-                    if(info==null || !info.enabled || !info.exported || owner.getPackageName().equals(info.packageName)
+                    if(info==null || !info.enabled || !info.exported
                             || "com.dymok.lauher".equals(info.packageName)) continue;
                     try {
                         CharSequence title=item.loadLabel(pm);
@@ -97,24 +104,57 @@ final class AppCatalog {
         return result;
     }
 
+    static File directory(Context context) {
+        return new File(context.getFilesDir(), "icons");
+    }
+
+    // One stable, local file per package, shared by all its launchable components.
+    static File customFile(File directory,String packageName) {
+        String name=UUID.nameUUIDFromBytes(packageName.getBytes(StandardCharsets.UTF_8)).toString();
+        return new File(directory,name+".png");
+    }
+
+    private Bitmap loadIcon(Entry e) {
+        File file=customFile(iconDir,e.id.getPackageName());
+        if(file.isFile()) {
+            try {
+                Bitmap custom=BitmapFactory.decodeFile(file.getPath());
+                if(custom!=null) return custom;
+            } catch(RuntimeException ignored) {}
+        }
+        Drawable drawable=e.info.loadIcon(pm).mutate();
+        Bitmap bmp=Bitmap.createBitmap(iconPx,iconPx,Bitmap.Config.ARGB_8888);
+        drawable.setBounds(0,0,iconPx,iconPx);
+        drawable.draw(new Canvas(bmp));
+        return bmp;
+    }
+
     void icon(Entry e, ImageView view) {
+        if(revision!=owner.prefs.getInt("iconsRev",0))invalidate();
         view.setTag(e.id);
         Bitmap bitmap=cache.get(e.id);
         if(bitmap!=null){view.setImageBitmap(bitmap);return;}
         view.setImageDrawable(pm.getDefaultActivityIcon());
         if (closed) return;
+        int ticket=iconGeneration.get();
         icons.execute(()->{
+            if(ticket!=iconGeneration.get())return;
             try {
-                Drawable drawable=e.info.loadIcon(pm).mutate();
-                Bitmap bmp=Bitmap.createBitmap(iconPx,iconPx,Bitmap.Config.ARGB_8888);
-                drawable.setBounds(0,0,iconPx,iconPx);drawable.draw(new Canvas(bmp));
-                cache.put(e.id,bmp);
-                owner.runOnUiThread(()->{if(!closed && e.id.equals(view.getTag()))view.setImageBitmap(bmp);});
-            } catch(RuntimeException ignored) {}
+                Bitmap bmp=loadIcon(e);
+                owner.runOnUiThread(()->{
+                    if(closed || ticket!=iconGeneration.get())return;
+                    cache.put(e.id,bmp);
+                    if(e.id.equals(view.getTag()))view.setImageBitmap(bmp);
+                });
+            } catch(RuntimeException | OutOfMemoryError ignored) {}
         });
     }
-    void invalidate(){cache.evictAll();}
+    void invalidate(){
+        revision=owner.prefs.getInt("iconsRev",0);
+        iconGeneration.incrementAndGet();
+        cache.evictAll();
+    }
     void close() {
-        closed=true;generation.incrementAndGet();worker.shutdownNow();icons.shutdownNow();cache.evictAll();
+        closed=true;generation.incrementAndGet();worker.shutdownNow();icons.shutdownNow();invalidate();
     }
 }

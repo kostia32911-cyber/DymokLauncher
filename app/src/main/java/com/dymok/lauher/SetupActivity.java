@@ -21,60 +21,137 @@ public class SetupActivity extends Screen {
         showSetup();
     }
 
+    private ScrollView scroll;
+    private int strength=-1;
+    private boolean economy;
+
+    private LinearLayout group(LinearLayout panel,String label){
+        TextView heading=text(label,14,accent,true);
+        heading.setGravity(Gravity.START);pad(heading,9,0);
+        panel.addView(heading,box(-1,-2,18));
+        LinearLayout group=column();pad(group,10,5);group.setBackground(glass(26));
+        panel.addView(group,box(-1,-2,7));
+        return group;
+    }
+    private void option(LinearLayout group,String glyph,String label,int tint,Runnable go){
+        if(group.getChildCount()>0){
+            View line=new View(this);line.setBackgroundColor(0x20ffffff);
+            LinearLayout.LayoutParams lp=box(-1,1,0);lp.leftMargin=dp(49);lp.rightMargin=dp(8);group.addView(line,lp);
+        }
+        LinearLayout r=row();pad(r,7,9);touch(r,0,15,false);
+        TextView symbol=text(glyph,18,INK,true);symbol.setBackground(shape(tint,11,false));
+        symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        r.addView(symbol,box(dp(32),dp(32),0));
+        TextView t=text(label,15,LIGHT,true);t.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);pad(t,11,0);
+        r.addView(t,new LinearLayout.LayoutParams(0,-2,1));
+        TextView arrow=text("›",24,DIM,false);arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        r.addView(arrow,box(dp(16),-2,0));r.setOnClickListener(v->go.run());
+        group.addView(r,box(-1,-2,0));
+    }
+    private void go(Class<?> activity){startActivity(new Intent(this,activity));}
+    private void extra(Class<?> activity,String key){startActivity(new Intent(this,activity).putExtra(key,true));}
     private void showSetup() {
+        int position=scroll==null?0:scroll.getScrollY();
         canvas();
-        ScrollView scroll=new ScrollView(this);
-        scroll.setFillViewport(true);
+        strength=prefs.getInt("glass",65);economy=prefs.getBoolean("eco",false);
+        scroll=new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
         body.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout panel=column();
-        panel.setGravity(Gravity.CENTER_HORIZONTAL);
-        pad(panel,22,18);
+        pad(panel,17,14);
         scroll.addView(panel,new ScrollView.LayoutParams(-1,-2));
         LinearLayout top=row();
         ImageView mark=new ImageView(this);
         mark.setImageResource(R.drawable.ic_dymok);
         top.addView(mark,new LinearLayout.LayoutParams(dp(42),dp(42)));
-        TextView title=text("Dымок lauher",19,LIGHT,true);
-        title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);pad(title,10,0);
+        TextView title=text("Dымок",28,LIGHT,true);
+        title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);pad(title,11,0);
         top.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        top.addView(text("1.2",14,DIM,false));
-        panel.addView(top,box(-1,-2,0));
-        spacer(panel,1.3f);
-        TextView headline=text("Рабочий стол",34,LIGHT,true);
-        headline.setLetterSpacing(-0.035f);
-        headline.setShadowLayer(dp(9),0,1,0x99000000);
-        panel.addView(headline,box(-1,-2,36));
-        status=text("",15,LIGHT,false);
-        status.setShadowLayer(dp(5),0,1,0xff101020);
-        panel.addView(status,box(-1,-2,6));
-        spacer(panel,2.4f);
+        TextView badge=text("2.0",13,accent,true);badge.setBackground(glass(16));pad(badge,12,5);
+        top.addView(badge);
+        panel.addView(top,box(-1,-2,2));
         LinearLayout actions=column();
-        actions.setBackground(shape(0xcc141326,28,true));pad(actions,16,16);
+        actions.setBackground(glass(27));pad(actions,13,12);
+        status=text("",14,LIGHT,false);
+        actions.addView(status,box(-1,-2,1));
         activate=button("Выбрать домашний экран",true);
         activate.setOnClickListener(v->requestHome());
-        actions.addView(activate,box(-1,-2,0));
+        actions.addView(activate,box(-1,-2,11));
         preview=button("Открыть лаунчер",false);
         preview.setOnClickListener(v->launchHome());
-        actions.addView(preview,box(-1,-2,10));
-        TextView settings=text("Системные настройки",15,accent,true);
-        settings.setMinHeight(dp(48));touch(settings,0,14,false);
-        settings.setOnClickListener(v->openHomeSettings());
-        actions.addView(settings,box(-1,-2,4));
-        panel.addView(actions,box(-1,-2,48));
-        TextView hint=text("Вернуть HONOR Home можно в системных настройках рабочего стола.",13,DIM,false);
-        hint.setLineSpacing(dp(2),1);
-        pad(hint,8,2);
-        panel.addView(hint,box(-1,-2,14));
+        actions.addView(preview,box(-1,-2,8));
+        panel.addView(actions,box(-1,-2,16));
+
+        LinearLayout desktop=group(panel,"Рабочий стол");
+        option(desktop,"▦","Значки, сетка и стекло",TINT[0],()->go(CustomizeActivity.class));
+        option(desktop,"◩","Фото и видеообои",TINT[1],()->go(WallpaperEditor.class));
+        option(desktop,"◷","Стиль часов",TINT[2],()->go(ClockEditor.class));
+        option(desktop,"✦","Свои иконки",TINT[3],()->go(IconEditor.class));
+        LinearLayout lock=group(panel,"Блокировка");
+        option(lock,"◇","Экран блокировки",TINT[1],()->extra(WallpaperEditor.class,"lock"));
+        option(lock,"◷","Часы блокировки",TINT[2],()->extra(ClockEditor.class,"lock"));
+        option(lock,"▷","Предпросмотр блокировки",TINT[0],()->go(LockActivity.class));
+        LinearLayout control=group(panel,"Управление");
+        option(control,"↓","Шторка и уведомления",TINT[0],()->extra(ShadeActivity.class,"edit"));
+        option(control,"↕","Жесты и свайпы",TINT[4],()->extra(CustomizeActivity.class,"gestures"));
+        option(control,"⊙","Скрытые приложения",TINT[3],()->go(HiddenActivity.class));
+        option(control,"▤","Мои виджеты",TINT[1],()->extra(WidgetsActivity.class,"edit"));
+        LinearLayout system=group(panel,"Система");
+        Switch eco=new Switch(this);
+        eco.setTextColor(LIGHT);eco.setTextSize(15);eco.setText("Экономичный режим");eco.setChecked(economy);
+        eco.setMinHeight(dp(54));pad(eco,8,7);
+        eco.setOnCheckedChangeListener((btn,value)->{
+            prefs.edit().putBoolean("eco",value).apply();showSetup();updateStatus();
+        });
+        system.addView(eco,box(-1,-2,0));
+        TextView help=text("Ставит видео на паузу, упрощает стекло и отключает анимации рабочего стола.",13,DIM,false);
+        help.setGravity(Gravity.START);pad(help,8,5);system.addView(help,box(-1,-2,0));
+        option(system,"⤓","Копия оформления",TINT[4],this::backup);
+        option(system,"⌂","Домашний экран Android",TINT[2],this::openHomeSettings);
+        TextView hint=text("Чтобы вернуться к HONOR Home, выбери его в настройках домашнего экрана Android.",13,DIM,false);
+        pad(hint,8,5);panel.addView(hint,box(-1,-2,12));
+        if(position>0)scroll.post(()->scroll.scrollTo(0,position));
     }
 
+    private boolean include(String k){
+        return !k.startsWith("wall.") && !k.startsWith("shade") && !k.startsWith("notif")
+            && !k.startsWith("widget") && !k.equals("hidden") && !k.equals("secret") && !k.equals("welcome") && !k.equals("iconsRev");
+    }
+    private void copySettings(android.content.SharedPreferences from, android.content.SharedPreferences to) {
+        android.content.SharedPreferences.Editor writer=to.edit();
+        for(String key:to.getAll().keySet()) if(include(key))writer.remove(key);
+        for(java.util.Map.Entry<String,?> entry:from.getAll().entrySet()){
+            String key=entry.getKey(); Object value=entry.getValue();
+            if(!include(key))continue;
+            if(value instanceof Integer)writer.putInt(key,(Integer)value);
+            else if(value instanceof Boolean)writer.putBoolean(key,(Boolean)value);
+            else if(value instanceof String)writer.putString(key,(String)value);
+            else if(value instanceof Float)writer.putFloat(key,(Float)value);
+            else if(value instanceof Long)writer.putLong(key,(Long)value);
+        }
+        writer.apply();
+    }
+    private void backup(){
+        android.content.SharedPreferences store=getSharedPreferences("savedLook",MODE_PRIVATE);
+        android.app.AlertDialog.Builder d=new android.app.AlertDialog.Builder(this).setTitle("Копия оформления")
+            .setMessage("На этом телефоне хранится одна копия настроек рабочего стола, папок, часов и жестов. Фото, видео, файлы иконок и скрытые приложения сохраняются отдельно.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(dialog,i)->{
+                copySettings(prefs,store);store.edit().putInt("theme",theme).apply();note("Оформление сохранено");
+            });
+        if(store.contains("theme"))d.setNeutralButton("Вернуть",(dialog,i)->{copySettings(store,prefs);showSetup();updateStatus();note("Оформление восстановлено");});
+        d.show();
+    }
     private void launchHome() {
         startActivity(new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
     @Override protected void onResume() {
         super.onResume();
-        if(theme!=prefs.getInt("theme",0))showSetup();
+        if(theme!=prefs.getInt("theme",0)||strength!=prefs.getInt("glass",65)||economy!=prefs.getBoolean("eco",false))showSetup();
+        updateStatus();
+    }
+    private void updateStatus(){
         boolean active=isDefaultHome(this);
-        status.setText(active?"Dымок выбран по умолчанию":"Сначала можно попробовать без замены");
+        status.setText(active?"Dымок выбран по умолчанию":"Можно попробовать до выбора по умолчанию");
         activate.setText(active?"Открыть рабочий стол":"Выбрать домашний экран");
         preview.setVisibility(active?View.GONE:View.VISIBLE);
     }
