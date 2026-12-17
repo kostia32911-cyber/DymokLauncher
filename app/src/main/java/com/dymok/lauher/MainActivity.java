@@ -140,13 +140,22 @@ public class MainActivity extends Activity {
         Button back=button("На рабочий стол"); LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(54)); bp.topMargin=10; root.addView(back,bp); back.setOnClickListener(v->renderHome());
     }
     private void showSettings() {
-        String[] options={"Цвет интерфейса", "Тёмный фон", "Светлый фон", "О приложении"};
+        String[] options={"Цвет интерфейса", "Тёмный фон", "Светлый фон", "О приложении", "Выбор домашнего экрана"};
         new AlertDialog.Builder(this).setTitle("Настройки Dымок lauher").setItems(options,(d,which)->{
             if(which==0) new AlertDialog.Builder(this).setTitle("Выбери акцент").setItems(accentNames,(dd,n)->{accent=accents[n]; renderHome();}).show();
             if(which==1){background=Color.rgb(16,16,27);renderHome();}
             if(which==2){background=Color.rgb(42,43,59);renderHome();}
-            if(which==3) new AlertDialog.Builder(this).setTitle("Dымок lauher").setMessage("Версия 1.0\nКастомный Android-лаунчер. Совместимость: Android 6.0 и новее, включая Android 16.").setPositiveButton("ОК",null).show();
+            if(which==4) startActivity(new Intent(this, SetupActivity.class));
+            if(which==3) new AlertDialog.Builder(this).setTitle("Dымок lauher").setMessage("Версия 1.1\nКастомный Android-лаунчер. Совместимость: Android 6.0 и новее, включая Android 16.").setPositiveButton("ОК",null).show();
         }).show();
     }
-    @Override public void onBackPressed() { if(drawerOpen) renderHome(); else super.onBackPressed(); }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        renderHome();
+    }
+    @Override public void onBackPressed() {
+        if(drawerOpen) renderHome();
+        else if(!SetupActivity.isDefaultHome(this)) super.onBackPressed();
+    }
 }
