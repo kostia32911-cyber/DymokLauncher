@@ -48,15 +48,15 @@ for animation in window_animation_scale transition_animation_scale animator_dura
   adb shell settings put global "$animation" 0
 done
 adb logcat -c
-prior=dist/DymokLauncher-1.2.apk
+prior=dist/DymokLauncher-2.0.apk
 adb install "$prior" | tee "$out/install.txt"
 grep -q Success "$out/install.txt"
 adb shell dumpsys package com.dymok.launcher > "$out/package-before.txt"
-grep -F 'versionName=1.2' "$out/package-before.txt"
+grep -F 'versionName=2.0' "$out/package-before.txt"
 adb install -r "$apk" | tee "$out/upgrade.txt"
 grep -q Success "$out/upgrade.txt"
 adb shell dumpsys package com.dymok.launcher > "$out/package-after.txt"
-grep -F 'versionName=2.0' "$out/package-after.txt"
+grep -F 'versionName=2.1' "$out/package-after.txt"
 adb shell pm list packages | grep -F com.dymok | tee "$out/installed.txt"
 adb shell wm size 720x1600
 adb shell wm density 320
@@ -104,8 +104,8 @@ def wait_for_node(stage,test,scroll=False):
             for n in root.iter('node'):
                 if n.get('package')==pkg and test(n):
                     x,y,x2,y2=bounds(n)
-                    if x2>x and y2>y:
-                        screenshot(stage)
+                    if x2>x and y2>y and (not scroll or (y2-y>=15 and 80<(y+y2)//2<1510)):
+                        if not stage.startswith("target-"): screenshot(stage)
                         return n
             if scroll:
                 # The setup hub may overflow at compact screen sizes.
@@ -126,10 +126,12 @@ def setup_button(stage,label):
     return wait_for_node(stage,lambda n:label in name(n),scroll=True)
 def active():
     return [l for l in shell('dumpsys','activity','activities').splitlines() if 'ResumedActivity' in l]
+def capsule(n):
+    return 'все приложения' in name(n) or n.get('text','').strip().casefold()=='поиск'
 def go_home(stage):
     shell('input','keyevent','KEYCODE_HOME')
     wait_for_activity('MainActivity')
-    return wait_for_node(stage,lambda n:'все приложения' in name(n))
+    return wait_for_node(stage,capsule)
 def check_drawer(stage):
     search=wait_for_node(stage,lambda n:n.get('class')=='android.widget.EditText')
     hint=' '.join((name(search),search.get('hint','').casefold()))
@@ -147,10 +149,17 @@ print('Launcher entries:',resolved)
 assert pkg+'/'+java+'.SetupActivity' in resolved
 print(shell('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',pkg+'/'+java+'.SetupActivity'))
 wait_for_activity('SetupActivity')
+def dialog_button(n,label):
+    return n.get('enabled')=='true' and label in (n.get('text','').strip().casefold(),
+                                                   n.get('content-desc','').strip().casefold())
+later=wait_for_node('first-launch',lambda n:dialog_button(n,'позже'))
+assert any('быстрая настройка' in name(n) for n in ET.parse(out/'first-launch.xml').iter('node')), 'Intro title missing'
+tap(later)
 preview=setup_button('setup','открыть лаунчер')
+print('PASS: first-launch setup deferred, preview available without permissions')
 tap(preview)
 wait_for_activity('MainActivity')
-wait_for_node('preview',lambda n:'все приложения' in name(n))
+wait_for_node('preview',capsule)
 shell('input','keyevent','KEYCODE_BACK')
 time.sleep(0.8)
 if not any('SetupActivity' in l for l in active()):
@@ -167,9 +176,34 @@ for _ in range(15):
 else:
     raise AssertionError('No Android role chooser: '+str(role))
 print('HOME chooser:',role)
-time.sleep(0.5)
+# A resumed role controller may still be inflating its dialog.
+# Wait for the actual negative button before dismissing it.
+cancel=None
+for _ in range(3):
+    try:
+        tree=dump('chooser')
+        cancel=next((n for n in tree.iter('node') if n.get('package')!=pkg
+            and n.get('enabled')=='true' and (n.get('resource-id','').endswith(':id/button2')
+            or name(n).strip() in ('cancel','отмена'))),None)
+        ready=any(n.get("class","").endswith("RadioButton")
+            or 'pixel launcher' in name(n) or 'current default' in name(n) for n in tree.iter('node'))
+        if cancel is not None and ready: break
+    except (ET.ParseError,subprocess.SubprocessError) as error:
+        print('Chooser still opening:',error)
+    time.sleep(0.5)
 screenshot('chooser')
-shell('input','keyevent','KEYCODE_BACK')
+if cancel is not None:
+    print('Cancel HOME chooser via',name(cancel),cancel.get('bounds'))
+    tap(cancel)
+else:
+    shell('input','keyevent','KEYCODE_BACK')
+for i in range(12):
+    if any('SetupActivity' in l for l in active()): break
+    if i==4: shell('input','keyevent','KEYCODE_BACK')
+    time.sleep(0.35)
+else:
+    print('Retrying launcher after system role dialog:',active())
+    print(shell('am','start','-W','-S','-n',pkg+'/'+java+'.SetupActivity'))
 wait_for_activity('SetupActivity')
 lock=setup_button('setup-lock','предпросмотр блокировки')
 tap(lock)
@@ -242,7 +276,99 @@ for label,screen,shot in [
     screenshot(shot)
     print("Editor opened:",shot)
     shell('input','keyevent','KEYCODE_BACK')
+    time.sleep(0.7)
+    if any(screen in l for l in active()):  # Some editors show the keyboard first.
+        shell('input','keyevent','KEYCODE_BACK')
     wait_for_activity('SetupActivity')
+print('PASS: Android 16 upgrade 2.0 to 2.1, LAUNCHER, chooser, lock preview, HOME, drawer, search, Settings, gestures and editors')
+
+# Exercise the opt-in curtain on an actual sleep/wake cycle, without a PIN.
+# Keep diagnostics separate from the preview and do not send HOME after wake.
+def keyguard_report(stage):
+    policy=shell('dumpsys','window','policy')
+    stack=shell('dumpsys','activity','activities')
+    power=shell('dumpsys','power')
+    (out/(stage+'-policy.txt')).write_text(policy)
+    (out/(stage+'-state.txt')).write_text(stack)
+    (out/(stage+'-power.txt')).write_text(power)
+    status=[line.strip() for line in (policy+'\n'+stack+'\n'+power).splitlines()
+            if re.search('keyguardshowing|showing=|occluded=|mWakefulness=|topResumedActivity',line,re.I)]
+    print(stage, *status[:12])
+    return bool(re.search(r'KeyguardShowing=true',stack,re.I))
+
+tap(setup_button('target-lockwall','экран блокировки'))
+wait_for_activity('WallpaperEditor')
+def overlay_switch(n):
+    return 'показывать на экране блокировки' in name(n) and n.get('checkable')=='true'
+toggle=wait_for_node('lock-options',overlay_switch,scroll=True)
+assert toggle.get('checked')=='false','Curtain should be opt-in'
+tap(toggle)
+toggle=wait_for_node('lock-enabled',lambda n:overlay_switch(n) and n.get('checked')=='true',scroll=True)
+print('Lock display opted in')
+go_home('lock-home')
+print(shell('locksettings','set-disabled','false'))
+print('Disabled lock:',shell('locksettings','get-disabled'))
+shell('settings','put','secure','lock_screen_lock_after_timeout','0')
+time.sleep(1)
+shell('input','keyevent','KEYCODE_SLEEP')
+time.sleep(3)
+asleep=keyguard_report('asleep')
+shell('input','keyevent','KEYCODE_WAKEUP')
+time.sleep(1.6)
+awake=keyguard_report('awake')
+screenshot('wake')
+curtain=False
+for attempt in range(3):
+    try:
+        ui=dump('wake')
+        visible=[n for n in ui.iter('node') if n.get('package')==pkg]
+        if any('смахните вверх' in name(n) for n in visible):
+            assert not any(capsule(n) for n in visible),'Home controls visible beneath lock curtain'
+            curtain=True
+            break
+    except (ET.ParseError,subprocess.SubprocessError) as error:
+        print('Wake UI still settling:',error)
+    time.sleep(0.6)
+if curtain:
+    wait_for_activity('MainActivity')
+    screenshot('wake-curtain')
+    print('Curtain visible on wake, keyguard while sleeping:',asleep,'on wake:',awake)
+    shell('input','swipe',350,1200,350,380,350)
+    time.sleep(1)
+    wait_for_activity('MainActivity')
+    wait_for_node('wake-home',capsule)
+    assert not keyguard_report('after-swipe'), 'System still locked after return to home'
+    print('PASS: swipe from curtain returns to HOME')
+else:
+    after=keyguard_report('wake-diagnostic')
+    screenshot('wake-diagnostic')
+    if asleep or awake or after:
+        raise AssertionError('Keyguard was reported but curtain missing on wake')
+    print('SKIP: emulator did not show a keyguard. See separate sleep and wake diagnostics.')
+
+# Optional diagnostic on the disposable AVD. Do not grant camera or notification access.
+try:
+    print(shell('am','start','-W','-f','0x14000000','-n',pkg+'/'+java+'.SetupActivity'))
+    wait_for_activity('SetupActivity')
+    tap(setup_button('target-access','разрешения и доступ'))
+    tap(wait_for_node('access',lambda n:dialog_button(n,'продолжить')))
+    for attempt in range(3):
+        ui=dump('camera-permission')
+        deny=next((n for n in ui.iter('node') if 'permissioncontroller' in n.get('package','')
+                   and n.get('enabled')=='true'
+                   and n.get('resource-id','').endswith(':id/permission_deny_button')),None)
+        if deny is not None:
+            screenshot('camera-permission')
+            tap(deny)
+            time.sleep(0.8)
+            screenshot('after-denial')
+            print('DIAGNOSTIC: system permission dialog opened and permission denied')
+            break
+        time.sleep(0.5)
+    else:
+        screenshot('permission-diagnostic')
+        print('DIAGNOSTIC: no system deny button found')
+except (AssertionError,RuntimeError,ET.ParseError,subprocess.SubprocessError) as error:
+    print('DIAGNOSTIC: optional access test inconclusive:',error)
 assert pkg not in shell('logcat','-d','-b','crash'), 'App crashed'
-print('PASS: Android 16 upgrade 1.2 to 2.0, LAUNCHER, chooser, lock preview, HOME, drawer, search, Settings, both swipes and return HOME')
 PY

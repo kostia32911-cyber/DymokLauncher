@@ -17,9 +17,9 @@ jobs:
       - name: Verify the exact APK, upgrade certificate, alignment and manifest
         run: |
           set -euo pipefail
-          apk=dist/DymokLauncher-2.0.apk
-          prior=dist/DymokLauncher-1.2.apk
-          echo "1dbfb42f7d74617850b20e7c57bb545f3179680181339b097f0a786e0cc3eac1  $prior" | sha256sum -c -
+          apk=dist/DymokLauncher-2.1.apk
+          prior=dist/DymokLauncher-2.0.apk
+          echo "3c815abec69cbfd1984faefced86b1d643e9d5ee0e53e4156390f69f4afb2425  $prior" | sha256sum -c -
           sha256sum -c dist/SHA256SUMS
           grep -Fx "$(sha256sum "$apk")" dist/SHA256SUMS
           tools="$ANDROID_HOME/build-tools/35.0.0"
@@ -32,7 +32,7 @@ jobs:
           "$tools/zipalign" -c 4 "$apk"
           "$tools/aapt" dump badging "$apk" > manifest.txt
           grep -F "package: name='com.dymok.launcher'" manifest.txt
-          grep -F "versionName='2.0'" manifest.txt
+          grep -F "versionName='2.1'" manifest.txt
           grep -F "launchable-activity: name='com.dymok.lauher.SetupActivity'" manifest.txt
           if grep -F 'application-debuggable' manifest.txt; then exit 1; fi
           "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > manifest.xml
@@ -41,10 +41,10 @@ jobs:
           root=ET.parse("manifest.xml").getroot()
           a="{http://schemas.android.com/apk/res/android}"
           assert root.get("package")=="com.dymok.launcher"
-          assert int(root.get(a+"versionCode"))>3
+          assert int(root.get(a+"versionCode"))==5
           assert root.find("uses-sdk").get(a+"targetSdkVersion")=="36"
           requested={n.get(a+"name") for n in root if n.tag.startswith("uses-permission")}
-          assert requested=={"android.permission.SET_WALLPAPER"},requested
+          assert requested=={"android.permission.SET_WALLPAPER","android.permission.CAMERA"},requested
           application=root.find("application")
           for suffix,cat in [("MainActivity","HOME"),("SetupActivity","LAUNCHER")]:
               target=next(n for n in application.findall("activity") if n.get(a+"name").endswith("."+suffix))
@@ -57,12 +57,13 @@ jobs:
               x.get(a+"name")=="android.service.notification.NotificationListenerService"
               for x in n.findall("intent-filter/action"))]
           assert len(listeners)==1
+          assert listeners[0].get(a+"exported")=="false"
           assert listeners[0].get(a+"permission")=="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
           print("PASS: release identity, narrow permissions and protected notification listener")
           PY
-      - name: Test Android 16 upgrade, lock preview, HOME, gestures and search
+      - name: Test Android 16 upgrade, lock preview, HOME, gestures, editors and sleep/wake
         timeout-minutes: 14
-        run: bash ci/smoke.sh dist/DymokLauncher-2.0.apk
+        run: bash ci/smoke.sh dist/DymokLauncher-2.1.apk
       - name: Save emulator test results
         if: always()
         uses: actions/upload-artifact@v4
