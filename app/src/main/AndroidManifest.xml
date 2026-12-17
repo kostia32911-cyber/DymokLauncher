@@ -3,23 +3,19 @@
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
     </queries>
-    <application
-        android:theme="@style/AppTheme"
-        android:label="Dымок lauher"
-        android:icon="@drawable/ic_dymok"
-        android:roundIcon="@drawable/ic_dymok"
-        android:allowBackup="true"
-        android:supportsRtl="true">
-        <activity android:name=".SetupActivity" android:exported="true">
+    <application android:theme="@style/AppTheme" android:label="Dымок lauher 1.2"
+        android:icon="@mipmap/ic_dymok" android:roundIcon="@mipmap/ic_dymok"
+        android:allowBackup="false" android:supportsRtl="true">
+        <activity android:name="com.dymok.lauher.SetupActivity" android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <activity android:name=".MainActivity" android:exported="true"
-            android:launchMode="singleTask"
-            android:taskAffinity="com.dymok.lauher.home"
-            android:excludeFromRecents="true">
+        <activity android:name="com.dymok.lauher.MainActivity" android:exported="true"
+            android:launchMode="singleTask" android:taskAffinity="${applicationId}.home"
+            android:windowSoftInputMode="adjustResize" android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.HOME"/>
