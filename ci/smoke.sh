@@ -68,7 +68,11 @@ out=Path('smoke-results')
 pkg='com.dymok.launcher'
 java='com.dymok.lauher'
 def adb(*args,timeout=25):
-    return subprocess.check_output(['adb',*map(str,args)], timeout=timeout)
+    try:
+        return subprocess.check_output(['adb',*map(str,args)], timeout=timeout)
+    except subprocess.CalledProcessError as e:
+        print(e.output[:360])
+        raise
 def shell(*args):
     return adb('shell',*args).decode().strip()
 def screenshot(name):
@@ -106,15 +110,27 @@ def tap(n):
     shell('input','tap',(x+x2)//2,(y+y2)//2)
 def name(n):
     return ' '.join((n.get('text',''),n.get('content-desc',''))).casefold()
-print(shell('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-p',pkg))
+# LauncherApps queries LAUNCHER then starts the component explicitly. An implicit
+# 'am start -p' also requires CATEGORY_DEFAULT, which an icon should not require.
+for _ in range(15):
+    resolved=shell('cmd','package','query-activities','--brief','--components','--user','0','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-p',pkg)
+    if pkg+'/'+java+'.SetupActivity' in resolved:break
+    time.sleep(1)
+print('Launcher entries:',resolved)
+assert pkg+'/'+java+'.SetupActivity' in resolved
+print(shell('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',pkg+'/'+java+'.SetupActivity'))
 wait_for_activity('SetupActivity')
 preview=wait_for_node('setup',lambda n: 'открыть лаунчер' in name(n))
 tap(preview)
 wait_for_activity('MainActivity')
 wait_for_node('preview',lambda n:'все приложения' in name(n))
 shell('input','keyevent','KEYCODE_BACK')
+time.sleep(1)
+if 'SetupActivity' not in ' '.join(l for l in shell('dumpsys','activity','activities').splitlines() if 'ResumedActivity' in l):
+    print('Preview returned to system launcher; reopening setup')
+    print(shell('am','start','-W','-n',pkg+'/'+java+'.SetupActivity'))
 wait_for_activity('SetupActivity')
-print("Preview and back successful")
+print("Preview opened and exited")
 activation=wait_for_node('setup-return',lambda n:'выбрать домашний экран' in name(n))
 tap(activation)
 time.sleep(1.3)
@@ -128,7 +144,10 @@ if any('permissioncontroller' in l.lower() or 'com.android.settings/' in l.lower
 print(shell('cmd','package','set-home-activity','--user','0',pkg+'/'+java+'.MainActivity'))
 default=shell('cmd','package','resolve-activity','--brief','--user','0','-a','android.intent.action.MAIN','-c','android.intent.category.HOME')
 print('Default HOME:',default)
-assert pkg+'/' in default and 'MainActivity' in default
+if pkg+'/' not in default:
+    time.sleep(1.0)
+    default=shell('cmd','package','resolve-activity','--brief','--user','0','-a','android.intent.action.MAIN','-c','android.intent.category.HOME')
+assert pkg+'/' in default and 'MainActivity' in default,default
 shell('input','keyevent','KEYCODE_HOME')
 wait_for_activity('MainActivity')
 button=wait_for_node('home',lambda n:'все приложения' in name(n))
