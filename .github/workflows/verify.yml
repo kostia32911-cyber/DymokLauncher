@@ -6,7 +6,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -15,32 +14,55 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check signature, certificate, alignment and package
+      - name: Verify the exact APK, upgrade certificate, alignment and manifest
         run: |
           set -euo pipefail
-          apk=dist/DymokLauncher-1.2.apk
+          apk=dist/DymokLauncher-2.0.apk
+          prior=dist/DymokLauncher-1.2.apk
+          echo "1dbfb42f7d74617850b20e7c57bb545f3179680181339b097f0a786e0cc3eac1  $prior" | sha256sum -c -
           sha256sum -c dist/SHA256SUMS
+          grep -Fx "$(sha256sum "$apk")" dist/SHA256SUMS
           tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$prior" > prior-signer.txt
           "$tools/apksigner" verify --verbose --print-certs "$apk" | tee signer.txt
           grep -F 'Verified using v2 scheme (APK Signature Scheme v2): true' signer.txt
-          grep -F "certificate SHA-256 digest: $(cat dist/signing-cert.sha256)" signer.txt
+          for report in prior-signer.txt signer.txt; do
+            grep -Fx "Signer #1 certificate SHA-256 digest: $(cat dist/signing-cert.sha256)" "$report"
+          done
           "$tools/zipalign" -c 4 "$apk"
           "$tools/aapt" dump badging "$apk" > manifest.txt
           grep -F "package: name='com.dymok.launcher'" manifest.txt
-          grep -F "versionName='1.2'" manifest.txt
+          grep -F "versionName='2.0'" manifest.txt
           grep -F "launchable-activity: name='com.dymok.lauher.SetupActivity'" manifest.txt
-          if grep -E "application-debuggable|uses-permission:" manifest.txt; then exit 1; fi
-      - name: Get previously published 1.0 for coexistence regression
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: DymokLauncher
-          path: legacy
-          run-id: 50005095531
-          github-token: ${{ github.token }}
-      - name: Check installation, home, search and launch on Android 16
+          if grep -F 'application-debuggable' manifest.txt; then exit 1; fi
+          "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" manifest print "$apk" > manifest.xml
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          root=ET.parse("manifest.xml").getroot()
+          a="{http://schemas.android.com/apk/res/android}"
+          assert root.get("package")=="com.dymok.launcher"
+          assert int(root.get(a+"versionCode"))>3
+          assert root.find("uses-sdk").get(a+"targetSdkVersion")=="36"
+          requested={n.get(a+"name") for n in root if n.tag.startswith("uses-permission")}
+          assert requested=={"android.permission.SET_WALLPAPER"},requested
+          application=root.find("application")
+          for suffix,cat in [("MainActivity","HOME"),("SetupActivity","LAUNCHER")]:
+              target=next(n for n in application.findall("activity") if n.get(a+"name").endswith("."+suffix))
+              assert target.get(a+"exported")=="true"
+              cats={n.get(a+"name") for n in target.findall("intent-filter/category")}
+              assert "android.intent.category."+cat in cats
+              assert not {"android.intent.category.LAUNCHER","android.intent.category.HOME"}<=cats
+              if cat=="HOME": assert "android.intent.category.DEFAULT" in cats
+          listeners=[n for n in application.findall("service") if any(
+              x.get(a+"name")=="android.service.notification.NotificationListenerService"
+              for x in n.findall("intent-filter/action"))]
+          assert len(listeners)==1
+          assert listeners[0].get(a+"permission")=="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+          print("PASS: release identity, narrow permissions and protected notification listener")
+          PY
+      - name: Test Android 16 upgrade, lock preview, HOME, gestures and search
         timeout-minutes: 14
-        run: bash ci/smoke.sh dist/DymokLauncher-1.2.apk
+        run: bash ci/smoke.sh dist/DymokLauncher-2.0.apk
       - name: Save emulator test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -49,6 +71,8 @@ jobs:
           path: |
             smoke-results/
             signer.txt
+            prior-signer.txt
             manifest.txt
+            manifest.xml
           if-no-files-found: warn
           retention-days: 7

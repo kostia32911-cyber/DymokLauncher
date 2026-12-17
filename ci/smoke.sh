@@ -48,15 +48,15 @@ for animation in window_animation_scale transition_animation_scale animator_dura
   adb shell settings put global "$animation" 0
 done
 adb logcat -c
-if [[ -f legacy/DymokLauncher.apk ]]; then
-    echo "ca84412f1136ba06306a8663b3f61058828763796267cf0998ecea311850eba7  legacy/DymokLauncher.apk" | sha256sum -c -
-    adb install legacy/DymokLauncher.apk | tee "$out/legacy-install.txt"
-    grep -q Success "$out/legacy-install.txt"
-fi
-adb install "$apk" | tee "$out/install.txt"
+prior=dist/DymokLauncher-1.2.apk
+adb install "$prior" | tee "$out/install.txt"
 grep -q Success "$out/install.txt"
-adb install -r "$apk" | tee "$out/reinstall.txt"
-grep -q Success "$out/reinstall.txt"
+adb shell dumpsys package com.dymok.launcher > "$out/package-before.txt"
+grep -F 'versionName=1.2' "$out/package-before.txt"
+adb install -r "$apk" | tee "$out/upgrade.txt"
+grep -q Success "$out/upgrade.txt"
+adb shell dumpsys package com.dymok.launcher > "$out/package-after.txt"
+grep -F 'versionName=2.0' "$out/package-after.txt"
 adb shell pm list packages | grep -F com.dymok | tee "$out/installed.txt"
 adb shell wm size 720x1600
 adb shell wm density 320
@@ -89,27 +89,54 @@ def wait_for_activity(name):
         time.sleep(0.65)
     (out/'activities.txt').write_text(state)
     raise RuntimeError(f'{name} not resumed: {focus}')
-def wait_for_node(stage,test):
-    for _ in range(7):
+def dump(stage):
+    shell('rm','-f','/sdcard/ci.xml')
+    shell('uiautomator','dump','/sdcard/ci.xml')
+    data=adb('exec-out','cat','/sdcard/ci.xml')
+    (out/(stage+'.xml')).write_bytes(data)
+    return ET.fromstring(data)
+def bounds(n):
+    return tuple(map(int,re.findall(r'-?\d+',n.get('bounds'))))
+def wait_for_node(stage,test,scroll=False):
+    for attempt in range(6):
         try:
-            shell('rm','-f','/sdcard/ci.xml')
-            shell('uiautomator','dump','/sdcard/ci.xml')
-            data=adb('exec-out','cat','/sdcard/ci.xml')
-            (out/(stage+'.xml')).write_bytes(data)
-            root=ET.fromstring(data)
+            root=dump(stage)
             for n in root.iter('node'):
                 if n.get('package')==pkg and test(n):
-                    screenshot(stage)
-                    return n
+                    x,y,x2,y2=bounds(n)
+                    if x2>x and y2>y:
+                        screenshot(stage)
+                        return n
+            if scroll:
+                # The setup hub may overflow at compact screen sizes.
+                if attempt==2:
+                    shell('input','swipe',340,360,340,1430,200)
+                else:
+                    shell('input','swipe',340,1250,340,650,420)
         except (ET.ParseError,subprocess.SubprocessError) as exc:
             print('UI retry',exc)
-        time.sleep(1)
+        time.sleep(0.65)
     raise AssertionError('Expected control missing in '+stage)
 def tap(n):
-    x,y,x2,y2=map(int,re.findall(r'\d+',n.get('bounds')))
+    x,y,x2,y2=bounds(n)
     shell('input','tap',(x+x2)//2,(y+y2)//2)
 def name(n):
     return ' '.join((n.get('text',''),n.get('content-desc',''))).casefold()
+def setup_button(stage,label):
+    return wait_for_node(stage,lambda n:label in name(n),scroll=True)
+def active():
+    return [l for l in shell('dumpsys','activity','activities').splitlines() if 'ResumedActivity' in l]
+def go_home(stage):
+    shell('input','keyevent','KEYCODE_HOME')
+    wait_for_activity('MainActivity')
+    return wait_for_node(stage,lambda n:'все приложения' in name(n))
+def check_drawer(stage):
+    search=wait_for_node(stage,lambda n:n.get('class')=='android.widget.EditText')
+    hint=' '.join((name(search),search.get('hint','').casefold()))
+    print('Drawer search field:',stage,search.get('bounds'),hint)
+    # UIAutomator does not expose hintText on all Android versions.
+    if search.get('hint'): assert 'поиск приложений' in hint,hint
+    return search
 # LauncherApps queries LAUNCHER then starts the component explicitly. An implicit
 # 'am start -p' also requires CATEGORY_DEFAULT, which an icon should not require.
 for _ in range(15):
@@ -120,27 +147,38 @@ print('Launcher entries:',resolved)
 assert pkg+'/'+java+'.SetupActivity' in resolved
 print(shell('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',pkg+'/'+java+'.SetupActivity'))
 wait_for_activity('SetupActivity')
-preview=wait_for_node('setup',lambda n: 'открыть лаунчер' in name(n))
+preview=setup_button('setup','открыть лаунчер')
 tap(preview)
 wait_for_activity('MainActivity')
 wait_for_node('preview',lambda n:'все приложения' in name(n))
 shell('input','keyevent','KEYCODE_BACK')
-time.sleep(1)
-if 'SetupActivity' not in ' '.join(l for l in shell('dumpsys','activity','activities').splitlines() if 'ResumedActivity' in l):
-    print('Preview returned to system launcher; reopening setup')
+time.sleep(0.8)
+if not any('SetupActivity' in l for l in active()):
     print(shell('am','start','-W','-n',pkg+'/'+java+'.SetupActivity'))
 wait_for_activity('SetupActivity')
 print("Preview opened and exited")
-activation=wait_for_node('setup-return',lambda n:'выбрать домашний экран' in name(n))
+activation=setup_button('setup-return','выбрать домашний экран')
 tap(activation)
-time.sleep(1.3)
-screen=shell('dumpsys','activity','activities')
-role=[l for l in screen.splitlines() if 'ResumedActivity' in l]
+for _ in range(15):
+    role=active()
+    if any('permissioncontroller' in l.lower() or 'com.android.settings/' in l.lower()
+           or 'requestrole' in l.lower() for l in role):break
+    time.sleep(0.4)
+else:
+    raise AssertionError('No Android role chooser: '+str(role))
 print('HOME chooser:',role)
+time.sleep(0.5)
 screenshot('chooser')
-if any('permissioncontroller' in l.lower() or 'com.android.settings/' in l.lower() or 'requestrole' in l.lower() for l in role):
-    shell('input','keyevent','KEYCODE_BACK')
-    time.sleep(0.5)
+shell('input','keyevent','KEYCODE_BACK')
+wait_for_activity('SetupActivity')
+lock=setup_button('setup-lock','предпросмотр блокировки')
+tap(lock)
+wait_for_activity('LockActivity')
+time.sleep(0.8)
+screenshot('lock')
+shell('input','swipe',350,1100,350,400,320)
+wait_for_activity('SetupActivity')
+print('Lock preview opened and exited by swipe')
 print(shell('cmd','package','set-home-activity','--user','0',pkg+'/'+java+'.MainActivity'))
 default=shell('cmd','package','resolve-activity','--brief','--user','0','-a','android.intent.action.MAIN','-c','android.intent.category.HOME')
 print('Default HOME:',default)
@@ -148,12 +186,9 @@ if pkg+'/' not in default:
     time.sleep(1.0)
     default=shell('cmd','package','resolve-activity','--brief','--user','0','-a','android.intent.action.MAIN','-c','android.intent.category.HOME')
 assert pkg+'/' in default and 'MainActivity' in default,default
-shell('input','keyevent','KEYCODE_HOME')
-wait_for_activity('MainActivity')
-button=wait_for_node('home',lambda n:'все приложения' in name(n))
+button=go_home('home')
 tap(button)
-search=wait_for_node('drawer',lambda n:n.get('class')=='android.widget.EditText')
-print('Drawer search field:',search.get('bounds'))
+search=check_drawer('drawer')
 # The Google APIs image above boots with the en-US locale.
 tap(search)
 time.sleep(0.65)
@@ -171,14 +206,43 @@ for _ in range(20):
 else:
     raise AssertionError('Could not launch Android Settings from search')
 print('Launched Android Settings via search')
-shell('input','keyevent','KEYCODE_HOME')
+screenshot('settings')
+go_home('return-home')
+shell('input','swipe',360,800,360,310,300)
+check_drawer('swipe-up')
+shell('input','keyevent','KEYCODE_BACK')
+time.sleep(0.5)
+go_home('after-drawer')
+shell('input','swipe',360,690,360,1230,300)
+wait_for_activity('ShadeActivity')
+wait_for_node('swipe-down',lambda n:'управление' in name(n))
+print('Control panel opened:',active())
+go_home('after-panel')
+shell('input','swipe',170,690,570,690,280)
+wait_for_activity('WidgetsActivity')
+time.sleep(0.7)
+screenshot('widgets')
+shell('input','keyevent','KEYCODE_BACK')
 wait_for_activity('MainActivity')
-wait_for_node('return-home',lambda n:'все приложения' in name(n))
+print("Widgets opened from the desktop")
+print(shell('am','start','-W','-n',pkg+'/'+java+'.SetupActivity'))
+wait_for_activity('SetupActivity')
+for label,screen,shot in [
+        ('значки, сетка и стекло','CustomizeActivity','appearance'),
+        ('фото и видеообои','WallpaperEditor','wallpapers'),
+        ('стиль часов','ClockEditor','clockeditor'),
+        ('свои иконки','IconEditor','customicons'),
+        ('шторка и уведомления','ShadeActivity','shadeeditor'),
+        ('жесты и свайпы','CustomizeActivity','gestures'),
+        ('скрытые приложения','HiddenActivity','hidden')]:
+    target=setup_button('target-'+shot,label)
+    tap(target)
+    wait_for_activity(screen)
+    time.sleep(0.75)
+    screenshot(shot)
+    print("Editor opened:",shot)
+    shell('input','keyevent','KEYCODE_BACK')
+    wait_for_activity('SetupActivity')
 assert pkg not in shell('logcat','-d','-b','crash'), 'App crashed'
-configure=wait_for_node('home-again',lambda n:'настроить' in name(n))
-tap(configure)
-palette=wait_for_node('customize',lambda n:'океан' in name(n))
-tap(palette)
-wait_for_node('ocean',lambda n:'все приложения' in name(n))
-print('PASS: Android 16 install, LAUNCHER, HOME, app drawer, search, launch Settings, return HOME')
+print('PASS: Android 16 upgrade 1.2 to 2.0, LAUNCHER, chooser, lock preview, HOME, drawer, search, Settings, both swipes and return HOME')
 PY
