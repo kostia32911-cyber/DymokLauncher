@@ -48,8 +48,19 @@ for animation in window_animation_scale transition_animation_scale animator_dura
   adb shell settings put global "$animation" 0
 done
 adb logcat -c
+if [[ -f legacy/DymokLauncher.apk ]]; then
+    echo "ca84412f1136ba06306a8663b3f61058828763796267cf0998ecea311850eba7  legacy/DymokLauncher.apk" | sha256sum -c -
+    adb install legacy/DymokLauncher.apk | tee "$out/legacy-install.txt"
+    grep -q Success "$out/legacy-install.txt"
+fi
 adb install "$apk" | tee "$out/install.txt"
 grep -q Success "$out/install.txt"
+adb install -r "$apk" | tee "$out/reinstall.txt"
+grep -q Success "$out/reinstall.txt"
+adb shell pm list packages | grep -F com.dymok | tee "$out/installed.txt"
+adb shell wm size 720x1600
+adb shell wm density 320
+adb shell wm dismiss-keyguard || true
 python3 -u - <<'PY' | tee "$out/checks.txt"
 import re, subprocess, time, xml.etree.ElementTree as ET
 from pathlib import Path
@@ -97,7 +108,23 @@ def name(n):
     return ' '.join((n.get('text',''),n.get('content-desc',''))).casefold()
 print(shell('am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-p',pkg))
 wait_for_activity('SetupActivity')
-wait_for_node('setup',lambda n: n.get('clickable')=='true')
+preview=wait_for_node('setup',lambda n: 'открыть лаунчер' in name(n))
+tap(preview)
+wait_for_activity('MainActivity')
+wait_for_node('preview',lambda n:'все приложения' in name(n))
+shell('input','keyevent','KEYCODE_BACK')
+wait_for_activity('SetupActivity')
+print("Preview and back successful")
+activation=wait_for_node('setup-return',lambda n:'выбрать домашний экран' in name(n))
+tap(activation)
+time.sleep(1.3)
+screen=shell('dumpsys','activity','activities')
+role=[l for l in screen.splitlines() if 'ResumedActivity' in l]
+print('HOME chooser:',role)
+screenshot('chooser')
+if any('permissioncontroller' in l.lower() or 'com.android.settings/' in l.lower() or 'requestrole' in l.lower() for l in role):
+    shell('input','keyevent','KEYCODE_BACK')
+    time.sleep(0.5)
 print(shell('cmd','package','set-home-activity','--user','0',pkg+'/'+java+'.MainActivity'))
 default=shell('cmd','package','resolve-activity','--brief','--user','0','-a','android.intent.action.MAIN','-c','android.intent.category.HOME')
 print('Default HOME:',default)
@@ -129,5 +156,10 @@ shell('input','keyevent','KEYCODE_HOME')
 wait_for_activity('MainActivity')
 wait_for_node('return-home',lambda n:'все приложения' in name(n))
 assert pkg not in shell('logcat','-d','-b','crash'), 'App crashed'
+configure=wait_for_node('home-again',lambda n:'настроить' in name(n))
+tap(configure)
+palette=wait_for_node('customize',lambda n:'океан' in name(n))
+tap(palette)
+wait_for_node('ocean',lambda n:'все приложения' in name(n))
 print('PASS: Android 16 install, LAUNCHER, HOME, app drawer, search, launch Settings, return HOME')
 PY

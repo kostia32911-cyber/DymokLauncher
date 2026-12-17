@@ -1,0 +1,54 @@
+name: Signed Android 16 checks
+on:
+  push:
+    branches: [main]
+    paths: ['dist/**', 'ci/**', '.github/workflows/verify.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check signature, certificate, alignment and package
+        run: |
+          set -euo pipefail
+          apk=dist/DymokLauncher-1.2.apk
+          sha256sum -c dist/SHA256SUMS
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee signer.txt
+          grep -F 'Verified using v2 scheme (APK Signature Scheme v2): true' signer.txt
+          grep -F "certificate SHA-256 digest: $(cat dist/signing-cert.sha256)" signer.txt
+          "$tools/zipalign" -c 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > manifest.txt
+          grep -F "package: name='com.dymok.launcher'" manifest.txt
+          grep -F "versionName='1.2'" manifest.txt
+          grep -F "launchable-activity: name='com.dymok.lauher.SetupActivity'" manifest.txt
+          if grep -E "application-debuggable|uses-permission:" manifest.txt; then exit 1; fi
+      - name: Get previously published 1.0 for coexistence regression
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: DymokLauncher
+          path: legacy
+          run-id: 50005095531
+          github-token: ${{ github.token }}
+      - name: Check installation, home, search and launch on Android 16
+        timeout-minutes: 14
+        run: bash ci/smoke.sh dist/DymokLauncher-1.2.apk
+      - name: Save emulator test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-16-test
+          path: |
+            smoke-results/
+            signer.txt
+            manifest.txt
+          if-no-files-found: warn
+          retention-days: 7
