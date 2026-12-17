@@ -19,7 +19,75 @@ public class SetupActivity extends Screen {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         showSetup();
+        if(state!=null){wantFeed=state.getBoolean("wantFeed");wantHome=state.getBoolean("wantHome");}
+        if(!prefs.getBoolean("intro21",false))intro();
     }
+    private static final int REQUEST_CAMERA=80,REQUEST_FEED=81;
+    private boolean wantHome,wantFeed;
+    private boolean granted(){
+        return checkSelfPermission(android.Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED;
+    }
+    private Switch step(LinearLayout list,String name,String explanation,boolean checked){
+        Switch toggle=new Switch(this);
+        toggle.setText(name);toggle.setTextSize(16);toggle.setTextColor(LIGHT);
+        toggle.setChecked(checked);toggle.setMinHeight(dp(44));toggle.setSwitchPadding(dp(6));
+        list.addView(toggle,box(-1,-2,7));
+        TextView info=text(explanation,13,DIM,false);info.setGravity(Gravity.START);
+        list.addView(info,box(-1,-2,0));return toggle;
+    }
+    private void intro(){
+        LinearLayout list=column();pad(list,21,6);
+        ScrollView scroll=new ScrollView(this);scroll.addView(list,new ScrollView.LayoutParams(-1,-2));
+        boolean camera=granted(),feed=DymokNotifications.allowed(this),home=isDefaultHome(this);
+        Switch cover=step(list,"Экран блокировки",
+            "Если выключить экран на рабочем столе Dымка, при пробуждении появятся часы. PIN и отпечаток проверяет Android.",true);
+        Switch tools=step(list,"Камера и фонарик",camera?"Доступ уже есть.":
+            "Android запросит камеру для двух кнопок на экране блокировки.",true);
+        Switch listener=step(list,"Уведомления",feed?"Доступ уже есть. Текст настраивается отдельно.":
+            "Для шторки включи доступ Dымку в настройках Android. Он позволяет читать и удалять уведомления. История не хранится.",true);
+        Switch launcher=step(list,"Домашний экран",home?"Dымок уже выбран.":"Выбери Dымок в системном окне. Стандартный лаунчер останется на телефоне.",true);
+        if(camera)tools.setEnabled(false);
+        if(feed)listener.setEnabled(false);
+        if(home)launcher.setEnabled(false);
+        Runnable later=()->prefs.edit().putBoolean("intro21",true).apply();
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Быстрая настройка")
+            .setView(scroll).setNegativeButton("Позже",(d,i)->later.run())
+            .setPositiveButton("Продолжить",(d,i)->{
+                prefs.edit().putBoolean("intro21",true).putBoolean("lock.enabled",cover.isChecked())
+                        .putBoolean("lock.actions",tools.isChecked()).apply();
+                wantHome=launcher.isChecked()&&!isDefaultHome(this);
+                wantFeed=listener.isChecked()&&!DymokNotifications.allowed(this);
+                if(tools.isChecked()&&!granted())
+                    requestPermissions(new String[]{android.Manifest.permission.CAMERA},REQUEST_CAMERA);
+                else nextPermission();
+            }).setOnCancelListener(d->later.run()).create();
+        dialog.show();
+        dialog.getWindow().setBackgroundDrawable(glassPanel(28,16));
+    }
+    @Override protected void onSaveInstanceState(Bundle state){
+        state.putBoolean("wantFeed",wantFeed);state.putBoolean("wantHome",wantHome);
+        super.onSaveInstanceState(state);
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] names,int[] results){
+        super.onRequestPermissionsResult(code,names,results);
+        if(code==REQUEST_CAMERA)nextPermission();
+    }
+    private void nextPermission(){
+        if(wantFeed){
+            wantFeed=false;
+            if(Build.VERSION.SDK_INT>=30)try{
+                android.content.ComponentName service=new android.content.ComponentName(this,DymokNotifications.class);
+                Intent access=new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                        .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,service.flattenToString());
+                startActivityForResult(access,REQUEST_FEED);return;
+            }catch(RuntimeException ignored){}
+            try{startActivityForResult(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),REQUEST_FEED);return;}
+            catch(RuntimeException ignored){note("Настройки уведомлений недоступны на этом устройстве");}
+        }
+        if(wantHome){wantHome=false;requestHome();}
+        else updateStatus();
+    }
+
 
     private ScrollView scroll;
     private int strength=-1;
@@ -67,7 +135,7 @@ public class SetupActivity extends Screen {
         TextView title=text("Dымок",28,LIGHT,true);
         title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);pad(title,11,0);
         top.addView(title,new LinearLayout.LayoutParams(0,-2,1));
-        TextView badge=text("2.0",13,accent,true);badge.setBackground(glass(16));pad(badge,12,5);
+        TextView badge=text("2.1",13,accent,true);badge.setBackground(glass(16));pad(badge,12,5);
         top.addView(badge);
         panel.addView(top,box(-1,-2,2));
         LinearLayout actions=column();
@@ -106,7 +174,8 @@ public class SetupActivity extends Screen {
         system.addView(eco,box(-1,-2,0));
         TextView help=text("Ставит видео на паузу, упрощает стекло и отключает анимации рабочего стола.",13,DIM,false);
         help.setGravity(Gravity.START);pad(help,8,5);system.addView(help,box(-1,-2,0));
-        option(system,"⤓","Копия оформления",TINT[4],this::backup);
+        option(system,"✓","Разрешения и доступ",TINT[1],this::intro);
+        option(system,"↓","Копия оформления",TINT[4],this::backup);
         option(system,"⌂","Домашний экран Android",TINT[2],this::openHomeSettings);
         TextView hint=text("Чтобы вернуться к HONOR Home, выбери его в настройках домашнего экрана Android.",13,DIM,false);
         pad(hint,8,5);panel.addView(hint,box(-1,-2,12));
@@ -114,7 +183,7 @@ public class SetupActivity extends Screen {
     }
 
     private boolean include(String k){
-        return !k.startsWith("wall.") && !k.startsWith("shade") && !k.startsWith("notif")
+        return !k.startsWith("lock.") && !k.equals("intro21") && !k.startsWith("wall.") && !k.startsWith("shade") && !k.startsWith("notif")
             && !k.startsWith("widget") && !k.equals("hidden") && !k.equals("secret") && !k.equals("welcome") && !k.equals("iconsRev");
     }
     private void copySettings(android.content.SharedPreferences from, android.content.SharedPreferences to) {
@@ -183,6 +252,7 @@ public class SetupActivity extends Screen {
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
         super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==REQUEST_FEED){nextPermission();return;}
         if(requestCode==REQUEST_HOME && resultCode==RESULT_OK && isDefaultHome(this)) launchHome();
     }
     private void openHomeSettings() {

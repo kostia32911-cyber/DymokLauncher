@@ -6,12 +6,13 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.view.View;
+import java.lang.ref.WeakReference;
 
 /** A static, resolution-bounded wallpaper. No draw-time allocation or animation. */
 public final class SmokeBackdrop extends View {
     // Midnight, reflected light, lit glass, highlight.
     private static final int[][] PALETTES = {
-        {0x090C1C, 0x443086, 0x826AF6, 0xE2D8FF},
+        {0x03082C, 0x422ACC, 0x0A9FE7, 0xACF3FF},
         {0x05131B, 0x074D63, 0x16B8BD, 0xBCF7F1},
         {0x190F1D, 0x76345B, 0xF27657, 0xFFE0AE},
         {0x190D20, 0x722A66, 0xDE579E, 0xFFCEEA},
@@ -21,6 +22,9 @@ public final class SmokeBackdrop extends View {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
     private final Rect bounds = new Rect();
     private Bitmap cache;
+    // Screens share the last surface while visible. No activity is retained.
+    private static WeakReference<Bitmap> lastBitmap = new WeakReference<>(null);
+    private static int[] lastPalette;
 
     public SmokeBackdrop(Context context, int theme) {
         super(context);
@@ -47,6 +51,11 @@ public final class SmokeBackdrop extends View {
         float scale = Math.min(1f, Math.min(880f / Math.max(width,height), 480f / Math.min(width,height)));
         int w = Math.max(1,Math.round(width*scale)), h = Math.max(1,Math.round(height*scale));
         if (cache != null && cache.getWidth()==w && cache.getHeight()==h) return;
+        Bitmap prior = lastBitmap.get();
+        if (palette==lastPalette && prior!=null && prior.getWidth()==w && prior.getHeight()==h) {
+            cache=prior;
+            return;
+        }
         int[] pixels = new int[w*h];
         float[][] rgb = new float[4][3];
         for (int i=0; i<4; i++) {
@@ -56,53 +65,68 @@ public final class SmokeBackdrop extends View {
         int seed = 120113;
         for (int col=0; col<w; col++) {
             float x=(col+0.5f)/w;
-            // Each glass fold has an independent crest, width, light source and occluded side.
-            float a = 0.456f - 0.063f*x + 0.052f*(float)Math.sin(5.85*x-0.64)
-                    + 0.015f*(float)Math.sin(10.3*x+0.35);
-            float b = 0.315f + 0.172f*x + 0.048f*(float)Math.sin(4.5*x+0.48);
-            float c = 0.528f - 0.101f*x + 0.050f*(float)Math.sin(5.0*x+1.25);
-            float d = 0.255f + 0.095f*x + 0.075f*(float)Math.sin(3.55*x+0.18);
-            float wa = 0.015f + 0.076f*bell((x-0.18f)*3.5f) + 0.043f*bell((x-1.10f)*5f);
-            float wb = 0.014f + 0.067f*bell((x-0.84f)*3.65f);
-            float wc = 0.020f + 0.05f*bell((x-0.5f)*3f);
-            float source = 0.22f + 0.78f*bell((x-0.72f)*3.2f);
-            float left = bell((x-0.08f)*2.5f), right = bell((x-0.97f)*2.25f);
-            float knot = bell((x-0.56f)*5f);
-            float fa = 1f/wa, fb = 1f/wb, fc = 1f/wc;
+            // Each pane has a curved silhouette and its own reflected light.
+            float a = 0.282f + 0.186f*x + 0.04f*(float)Math.sin(4.35*x-.12);
+            float b = 0.431f - 0.055f*x + .056f*(float)Math.sin(4.8*x+0.02);
+            float c = 0.641f - 0.29f*x + 0.038f*(float)Math.sin(5.8*x+0.21);
+            float d = 0.37f + 0.366f*x + 0.086f*(float)Math.sin(4.6*x-0.13);
+            float e = 0.752f - 0.031f*x - 0.241f*x*x + .037f*(float)Math.sin(5.6*x);
+            float left = bell((x-0.02f)*1.8f), right = bell((x-1.08f)*2.1f);
+            float refract = bell((x-0.48f)*3.1f);
+            float source = bell((x-0.63f)*2.7f);
+            float wa = 0.021f + 0.065f*left;
+            float wb = 0.025f + 0.073f*source;
+            float wc = 0.018f + 0.157f*bell((x-0.94f)*2.4f);
+            float wd = 0.031f + 0.131f*bell((x-0.09f)*2.3f);
+            float we = 0.033f + 0.137f*source;
+            float fa=1f/wa, fb=1f/wb, fc=1f/wc, fd=1f/wd, fe=1f/we;
             for (int row=0; row<h; row++) {
                 float y=(row+0.5f)/h;
-                float u=y-a, v=y-b, z=y-c;
-                // Reflected gradients keep the upper sky and space behind dock icons quiet.
-                float fog = 0.055f + 0.30f*bell((y-0.08f)*3.6f)*right
-                        + 0.36f*bell((y-0.325f)*5.5f)*left
-                        + 0.38f*bell((y-0.50f)*4.2f)*right
-                        + 0.12f*bell((y-0.84f)*5f)*left;
-                float shade = 0.90f - 0.65f*smooth((y-0.48f)/0.17f);
-                float body = 0.13f*bell((y-d)*19f)*(0.35f+left)
-                        + (0.32f+0.23f*right)*bell((u+wa*0.32f)*fa)
-                        + (0.21f+0.16f*left)*bell((v-wb*0.35f)*fb)
-                        + (0.13f+0.26f*left)*bell(z*fc);
-                float glow = (0.18f+0.28f*source)*bell(u*fa*2.7f)
-                        + (0.06f+0.20f*left)*bell((v-0.004f)*fb*2.15f)
-                        + 0.14f*bell((z+0.002f)*fc*2.7f)
-                        + 0.066f*bell((u+wa*0.78f)*fa*5.2f);
-                float rim = source*(0.175f*bell(u*140f)+0.26f*bell(u*660f))
-                        + (0.035f+0.17f*left)*bell(v*330f)
-                        + (0.085f+0.075f*knot)*bell(z*370f)
-                        + 0.05f*bell((u+wa*0.78f)*430f);
-                float occlusion = 1f - 0.57f*bell((u-wa*0.48f)*fa*1.72f)
-                        - 0.31f*bell((v+wb*0.58f)*fb*1.95f);
-                float mist=fog+shade*body*occlusion;
-                float glass=shade*glow*occlusion, edge=shade*rim;
+                float u=y-a, v=y-b, z=y-c, t=y-d, p=y-e;
+                float hazeAmt=0.087f+0.26f*bell(y*3.4f)*left + 0.31f*bell((y-.17f)*4.1f)*right;
+                float blue=0.24f*bell((y-.225f)*6.9f)*left+0.38f*bell((y-.41f)*4.7f);
+                float edge=0f;
+                // Reflected gradients; narrow caustics on the lit edge of each plane.
+                float mask=smooth(u*360f+.5f);
+                hazeAmt+=mask*(.4f*bell(u*6f)-hazeAmt*.67f);
+                blue+=mask*((.15f+.60f*left)*bell(u*fa)-blue*.7f);
+                edge+=(.11f+.16f*left)*bell(u*280f)+.065f*bell(u*58f);
+
+                mask=smooth(v*360f+.5f);
+                hazeAmt+=mask*((.52f+.28f*left)*bell((v-.09f)*6.5f)-hazeAmt*.91f);
+                blue+=mask*((.23f+.71f*source)*bell(v*fb)-blue*.81f);
+                edge=edge*(1-.8f*mask)+(.09f+.38f*source)*bell(v*330f)
+                        +source*.21f*bell(v*52f)+.066f*bell((v-.36f*wb)*110f);
+
+                mask=smooth(z*360f+.5f);
+                hazeAmt+=mask*((.33f+.35f*right)*bell((z-.09f)*7.3f)-hazeAmt*.82f);
+                blue+=mask*((.20f+.85f*right)*bell(z*fc)-blue*.74f);
+                edge=edge*(1-.62f*mask)+(.045f+.61f*right)*bell(z*300f)
+                        +right*.27f*bell((z-.004f)*52f)+.074f*bell((z-.24f*wc)*178f);
+
+                mask=smooth(t*360f+.5f);
+                hazeAmt+=mask*((.06f+.54f*source)*bell((t-.05f)*4.4f)-hazeAmt*.83f);
+                blue+=mask*((.26f+.61f*left)*bell(t*fd)-blue*.75f);
+                edge=edge*(1-.73f*mask)+(.14f+.61f*left)*bell(t*285f)
+                        +(.05f+.28f*left)*bell(t*55f)+.14f*bell((t-.21f*wd)*180f)+.21f*left*bell((t-.49f*wd)*31f);
+
+                mask=smooth(p*360f+.5f);
+                hazeAmt+=mask*((.08f+.58f*right)*bell((p-.11f)*4.2f)-hazeAmt*.88f);
+                blue+=mask*((.035f+.71f*right)*bell(p*fe)-blue*.77f);
+                edge=edge*(1-.71f*mask)+(.03f+.38f*right)*bell(p*320f)
+                        +right*.16f*bell(p*57f) + refract*.036f*bell((p+.22f*we)*220f);
+
                 seed=seed*1664525+1013904223;
-                float grain=((seed>>>24)-127.5f)*0.0125f;
-                int r=channel(dark[0]+haze[0]*mist+light[0]*glass+pearl[0]*edge+grain);
-                int g=channel(dark[1]+haze[1]*mist+light[1]*glass+pearl[1]*edge+grain);
-                int bl=channel(dark[2]+haze[2]*mist+light[2]*glass+pearl[2]*edge+grain);
+                float grain=((seed>>>24)-127.5f)*.011f;
+                int r=channel(dark[0]+haze[0]*hazeAmt+light[0]*blue+pearl[0]*edge+grain);
+                int g=channel(dark[1]+haze[1]*hazeAmt+light[1]*blue+pearl[1]*edge+grain);
+                int bl=channel(dark[2]+haze[2]*hazeAmt+light[2]*blue+pearl[2]*edge+grain);
                 pixels[row*w+col]=0xff000000|(r<<16)|(g<<8)|bl;
             }
         }
         cache=Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
+        lastBitmap=new WeakReference<>(cache);
+        lastPalette=palette;
     }
 
     @Override protected void onDraw(Canvas canvas) {

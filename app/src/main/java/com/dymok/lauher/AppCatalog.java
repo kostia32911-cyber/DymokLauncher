@@ -4,6 +4,7 @@ import android.content.*;
 import android.content.pm.*;
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.AdaptiveIconDrawable;
 import android.net.Uri;
 import android.provider.MediaStore;
 import android.util.LruCache;
@@ -124,8 +125,23 @@ final class AppCatalog {
         }
         Drawable drawable=e.info.loadIcon(pm).mutate();
         Bitmap bmp=Bitmap.createBitmap(iconPx,iconPx,Bitmap.Config.ARGB_8888);
+        Canvas canvas=new Canvas(bmp);
+        if(android.os.Build.VERSION.SDK_INT>=26 && drawable instanceof AdaptiveIconDrawable) {
+            // Render both adaptive layers without Android's fixed mask. The home
+            // screen supplies its own corner radius, including square and circle.
+            AdaptiveIconDrawable adaptive=(AdaptiveIconDrawable)drawable;
+            Drawable background=adaptive.getBackground(), foreground=adaptive.getForeground();
+            if(background!=null && foreground!=null) {
+                int extra=Math.round(iconPx*.25f); // 108 dp adaptive asset with 72 dp visible.
+                background.setBounds(-extra,-extra,iconPx+extra,iconPx+extra);
+                foreground.setBounds(-extra,-extra,iconPx+extra,iconPx+extra);
+                background.draw(canvas);
+                foreground.draw(canvas);
+                return bmp;
+            }
+        }
         drawable.setBounds(0,0,iconPx,iconPx);
-        drawable.draw(new Canvas(bmp));
+        drawable.draw(canvas);
         return bmp;
     }
 

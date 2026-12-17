@@ -3,6 +3,7 @@ package com.dymok.lauher;
 import android.app.*;
 import android.content.*;
 import android.graphics.*;
+import android.graphics.drawable.*;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
@@ -16,7 +17,8 @@ import com.dymok.lauher.AppCatalog.Entry;
 public class MainActivity extends Screen {
     private AppCatalog catalog;
     private List<Entry> allApps=new ArrayList<>(), apps=new ArrayList<>(), pins=new ArrayList<>();
-    private boolean drawer,secret,loaded,watching,screenReceiver,welcome;
+    private boolean drawer,secret,loaded,watching;
+    private SleepCover cover;
     private GridAdapter gridAdapter;
     private EditText search;
     private TextView empty;
@@ -31,13 +33,6 @@ public class MainActivity extends Screen {
             catalog.invalidate();reload();
         }
     };
-    private final BroadcastReceiver screenOff=new BroadcastReceiver(){
-        @Override public void onReceive(Context c,Intent i){
-            welcome=prefs.getBoolean("welcome",false);
-            if(secret) home();
-        }
-    };
-
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         catalog=new AppCatalog(this);
@@ -47,12 +42,7 @@ public class MainActivity extends Screen {
         if(state!=null)page=state.getInt("page",0);
         if(state!=null && state.getBoolean("drawer")) openDrawer(state.getString("q",""));
         else home();
-        try {
-            IntentFilter f=new IntentFilter(Intent.ACTION_SCREEN_OFF);
-            if(Build.VERSION.SDK_INT>=33)registerReceiver(screenOff,f,Context.RECEIVER_NOT_EXPORTED);
-            else registerReceiver(screenOff,f);
-            screenReceiver=true;
-        }catch(RuntimeException ignored){}
+        cover=new SleepCover(this);
         reload();
     }
     @Override protected void onStart(){
@@ -70,21 +60,35 @@ public class MainActivity extends Screen {
     }
     @Override protected void onResume(){
         super.onResume();
+        cover.resume();
+        if(!cover.showing())updateAfterCover();
+    }
+    void prepareCover(){
+        if(drawer||folderDialog!=null)home();
+        body.animate().cancel();body.setAlpha(1);body.setTranslationX(0);body.setTranslationY(0);
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus){
+        super.onWindowFocusChanged(hasFocus);
+        if(cover!=null)cover.focus(hasFocus);
+        if(hasFocus && cover!=null&&!cover.showing()&&!prefs.getBoolean("intro21",false)){
+            android.app.KeyguardManager k=getSystemService(android.app.KeyguardManager.class);
+            if(k!=null&&!k.isKeyguardLocked()&&!k.isDeviceLocked()&&getIntent().hasCategory(Intent.CATEGORY_HOME)){
+                settings();
+            }
+        }
+    }
+    void updateAfterCover(){
         if(snapshot!=null && !snapshot.equals(prefs.getAll())){
             if(theme!=prefs.getInt("theme",0)) canvas();
             applyCatalog();
             if(drawer) openDrawer(search.getText().toString());
             else home();
         }
-        if(welcome) {
-            welcome=false;
-            if(prefs.getBoolean("welcome",false)){
-                home();startActivity(new Intent(this,LockActivity.class));
-            }
-        }
+        snapshot=null;
     }
     @Override protected void onPause(){
         if(secret)home();
+        cover.pause();
         snapshot=prefs.getAll();
         super.onPause();
     }
@@ -93,7 +97,7 @@ public class MainActivity extends Screen {
         super.onStop();
     }
     @Override protected void onDestroy(){
-        if(screenReceiver)unregisterReceiver(screenOff);
+        if(cover!=null)cover.close();
         if(folderDialog!=null)folderDialog.dismiss();
         catalog.close();super.onDestroy();
     }
@@ -103,15 +107,17 @@ public class MainActivity extends Screen {
         if(search!=null&&!secret)state.putString("q",search.getText().toString());
         super.onSaveInstanceState(state);
     }
-    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);page=0;home();}
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);if(!cover.showing()){page=0;home();}}
     @Override public void onBackPressed(){back();}
     private void back(){
+        if(cover.showing()){cover.unlock();return;}
         if(drawer)home();
         else if(page!=0)turn(0);
         else if(!getIntent().hasCategory(Intent.CATEGORY_HOME))finish();
     }
     private int columns(){return prefs.getInt("columns",4);}
-    private int capacity(){return columns()*prefs.getInt("rows",3);}
+    private int rows(){return prefs.getInt("rows",prefs.getBoolean("clock",false)?4:6);}
+    private int capacity(){return columns()*rows();}
     private void reload() {
         catalog.read(list->{
             refreshed=SystemClock.elapsedRealtime();
@@ -128,7 +134,7 @@ public class MainActivity extends Screen {
         String saved=prefs.getString("pins",null);
         pins=new ArrayList<>();
         if(saved==null && !apps.isEmpty()){
-            pins=catalog.initial(apps);save();
+            pins=catalog.initial(apps);
         }else if(saved!=null){
             Map<String,Entry> index=new HashMap<>();
             for(Entry e:allApps)index.put(e.id.flattenToString(),e);
@@ -136,6 +142,18 @@ public class MainActivity extends Screen {
                 Entry e=index.get(id);if(e!=null && !pins.contains(e))pins.add(e);
             }
         }
+        // A newly installed app gets a home slot, unless its owner previously
+        // chose to keep only the drawer entry. Existing slots keep their order.
+        boolean changed=saved==null && !apps.isEmpty();
+        Set<Entry> placed=new HashSet<>(pins);
+        for(Entry e:apps){
+            if(placed.contains(e)||prefs.getBoolean("drawer."+e.id.flattenToString(),false))continue;
+            if(e.id.getPackageName().equals(getPackageName()))
+                pins.add(Math.min(8,pins.size()),e);
+            else pins.add(e);
+            changed=true;
+        }
+        if(changed)save();
     }
     private void save(){
         List<String> ids=new ArrayList<>();
@@ -180,74 +198,128 @@ public class MainActivity extends Screen {
         layoutPins();
         desktop=new ScrollView(this);desktop.setFillViewport(true);
         desktop.setVerticalScrollBarEnabled(false);
-        LinearLayout content=column();pad(content,12,4);
+        LinearLayout content=column();
+        content.setPadding(dp(10),dp(10),dp(10),dp(2));
         desktop.addView(content,new ScrollView.LayoutParams(-1,-2));
         body.addView(desktop,new LinearLayout.LayoutParams(-1,0,1));
         content.setOnLongClickListener(v->{settings();return true;});
-        spacer(content,0.44f);
-        if(prefs.getBoolean("clock",true)){
+        if(prefs.getBoolean("clock",false)){
             ClockFace face=new ClockFace(this,false);
-            int height=Math.max(138,Math.min(218,getResources().getConfiguration().screenHeightDp/3));
+            int height=Math.max(138,Math.min(200,getResources().getConfiguration().screenHeightDp/4));
             content.addView(face,box(-1,dp(height),0));
             face.setOnLongClickListener(v->{go(ClockEditor.class);return true;});
         }
-        spacer(content,1.3f);
         if(loaded && slots.size()==dockSize){
             TextView hint=text("Удерживай значок в списке приложений, чтобы закрепить его здесь",14,LIGHT,false);
             pad(hint,18,16);hint.setBackground(glass(24));hint.setOnClickListener(v->openDrawer(""));
             content.addView(hint,box(-1,-2,0));
-        }
-        int first=dockSize+page*capacity(),limit=Math.min(slots.size(),first+capacity());
-        for(int i=first;i<limit;i+=columns()){
-            LinearLayout strip=row();
-            for(int j=0;j<columns();j++){
-                View view=i+j<limit?slotView(slots.get(i+j),false):new Space(this);
-                strip.addView(view,new LinearLayout.LayoutParams(0,-2,1));
+        }else{
+            int cols=columns(), first=dockSize+page*capacity();
+            int pitch=iconPx(cols)+dp(4);
+            if(prefs.getBoolean("labels",true))pitch+=caption("A").getLineHeight()+dp(3);
+            // Equal vertical rhythm on every page, including a partial final page.
+            for(int r=0;r<rows();r++){
+                LinearLayout strip=row();strip.setMinimumHeight(pitch);
+                for(int j=0;j<cols;j++){
+                    int index=first+r*cols+j;
+                    View view=index<slots.size()?slotView(slots.get(index),false):new Space(this);
+                    strip.addView(view,new LinearLayout.LayoutParams(0,-2,1));
+                }
+                content.addView(strip,new LinearLayout.LayoutParams(-1,-2,1));
             }
-            content.addView(strip,box(-1,-2,3));
         }
-        spacer(content,0.3f);
-        LinearLayout actions=row();actions.setGravity(Gravity.CENTER);
-        TextView all=text("Все приложения",14,LIGHT,true);pad(all,17,9);all.setMinHeight(dp(44));all.setBackground(glass(23));
-        all.setOnClickListener(v->openDrawer(""));actions.addView(all);
-        TextView find=text("Поиск",14,LIGHT,true);pad(find,17,9);find.setMinHeight(dp(44));find.setBackground(glass(23));
-        find.setOnClickListener(v->findApps());
-        LinearLayout.LayoutParams fp=box(-2,-2,0);fp.leftMargin=dp(8);actions.addView(find,fp);
-        LinearLayout.LayoutParams ap=box(-1,-2,2);ap.bottomMargin=dp(10);body.addView(actions,ap);
         if(pages>1){
-            TextView count=text("‹    "+(page+1)+"  /  "+pages+"    ›",14,LIGHT,true);
-            count.setContentDescription("Обзор страниц");count.setOnClickListener(v->overview());count.setMinHeight(dp(34));
-            body.addView(count,box(-1,-2,0));
+            LinearLayout dots=row();dots.setGravity(Gravity.CENTER);
+            int start=Math.max(0,Math.min(page-3,pages-7));
+            for(int n=start;n<Math.min(pages,start+7);n++){
+                View dot=new View(this);dot.setBackground(shape(n==page?0xffffffff:0x78ffffff,5,false));
+                int size=dp((n==start&&start>0||n==start+6&&pages>start+7)?4:6);
+                LinearLayout.LayoutParams lp=box(size,size,0);
+                lp.leftMargin=lp.rightMargin=dp(3);
+                dots.addView(dot,lp);
+            }
+            dots.setContentDescription("Обзор страниц, "+(page+1)+" из "+pages);
+            dots.setOnClickListener(v->overview());body.addView(dots,box(-1,dp(19),0));
         }
+        LinearLayout actions=row();actions.setGravity(Gravity.CENTER);
+        TextView searchButton=text("Поиск",13,Color.WHITE,true);
+        searchButton.setContentDescription("Все приложения");
+        searchButton.setCompoundDrawables(new Magnifier(),null,null,null);
+        searchButton.setCompoundDrawablePadding(dp(4));
+        searchButton.setShadowLayer(dp(2),0,1,0x88000000);
+        searchButton.setBackground(frost(18,true));pad(searchButton,12,5);
+        searchButton.setOnClickListener(v->{capsuleTap=lastTap;openDrawer("");});
+        searchButton.setOnLongClickListener(v->{overview();return true;});
+        actions.addView(searchButton);
+        actions.setOnLongClickListener(v->{settings();return true;});
+        body.addView(actions,box(-1,dp(47),0));
         if(dockSize>0){
-            LinearLayout dock=row();dock.setBackground(glass(32));pad(dock,6,6);
+            LinearLayout dock=row();dock.setBackground(frost(32,false));pad(dock,6,11);
             for(int i=0;i<dockSize;i++)dock.addView(slotView(slots.get(i),true),new LinearLayout.LayoutParams(0,-2,1));
-            LinearLayout.LayoutParams lp=box(-1,-2,0);
-            lp.leftMargin=lp.rightMargin=dp(14);lp.bottomMargin=dp(10);body.addView(dock,lp);
+            LinearLayout.LayoutParams lp=box(-1,-2,2);
+            lp.leftMargin=lp.rightMargin=dp(11);lp.bottomMargin=dp(8);body.addView(dock,lp);
         }
     }
 
+    private GradientDrawable frost(int radius,boolean dark){
+        int strength=prefs.getInt("glass",65);
+        if(strength==0||prefs.getBoolean("eco",false))return glass(radius);
+        int a=190-strength*3/2;
+        int[] stops=dark?new int[]{Color.argb(a+16,80,81,105),Color.argb(a,27,27,44)}
+            :new int[]{Color.argb(a+18,245,248,255),Color.argb(a,198,200,224),Color.argb(a+8,236,242,255)};
+        GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,stops);
+        g.setCornerRadius(dp(radius));g.setStroke(Math.max(1,dp(1)),Color.argb(24+strength,255,255,255));
+        return g;
+    }
+    private final class Magnifier extends Drawable{
+        private final Paint brush=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Magnifier(){
+            setBounds(0,0,dp(13),dp(13));
+            brush.setColor(Color.WHITE);brush.setStyle(Paint.Style.STROKE);brush.setStrokeCap(Paint.Cap.ROUND);
+        }
+        @Override public void draw(Canvas canvas){
+            Rect r=getBounds();float unit=r.width()/13f;
+            brush.setStrokeWidth(1.65f*unit);
+            canvas.drawCircle(r.left+5.4f*unit,r.top+5.4f*unit,4.15f*unit,brush);
+            canvas.drawLine(r.left+8.5f*unit,r.top+8.5f*unit,r.left+11.8f*unit,r.top+11.8f*unit,brush);
+        }
+        @Override public void setAlpha(int alpha){brush.setAlpha(alpha);}
+        @Override public void setColorFilter(ColorFilter filter){brush.setColorFilter(filter);}
+        @Override public int getOpacity(){return PixelFormat.TRANSLUCENT;}
+    }
+
     private int iconPx(int n){
-        return dp(Math.min(prefs.getInt("iconSize",54),Math.max(28,(getResources().getConfiguration().screenWidthDp-44)/n-8)));
+        int width=getResources().getConfiguration().screenWidthDp;
+        int size=Math.min(prefs.getInt("iconSize",60),Math.max(28,(width-34)/n-8));
+        if(!prefs.contains("iconSize")&&!drawer && getResources().getConfiguration().screenHeightDp>width){
+            int height=getResources().getConfiguration().screenHeightDp;
+            int reserve=165+(prefs.getBoolean("dock",true)?70:0);
+            if(prefs.getBoolean("clock",false))reserve+=Math.max(138,Math.min(200,height/4));
+            size=Math.min(size,Math.max(36,(height-reserve)/rows()-21));
+        }
+        return dp(size);
     }
     private ImageView image(Entry e,int size){
         ImageView icon=new ImageView(this);
-        int radius=Math.min(size/2,dp(prefs.getInt("iconRadius",16)));
+        int radius=Math.min(size/2,dp(prefs.getInt("iconRadius",14)));
         icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        icon.setBackground(shape(0x10ffffff,prefs.getInt("iconRadius",16),false));
+        icon.setBackground(shape(0x24ffffff,prefs.getInt("iconRadius",14),false));
+        GradientDrawable edge=new GradientDrawable();
+        edge.setColor(Color.TRANSPARENT);edge.setCornerRadius(radius);edge.setStroke(1,0x46ffffff);
+        icon.setForeground(edge);
         icon.setOutlineProvider(new ViewOutlineProvider(){
             @Override public void getOutline(View view,Outline out){out.setRoundRect(0,0,view.getWidth(),view.getHeight(),radius);}
         });
         icon.setClipToOutline(true);catalog.icon(e,icon);return icon;
     }
     private TextView caption(String label){
-        TextView t=text(label,12,LIGHT,false);t.setSingleLine(true);t.setEllipsize(TextUtils.TruncateAt.END);
+        TextView t=text(label,12,Color.WHITE,true);t.setIncludeFontPadding(false);t.setSingleLine(true);t.setEllipsize(TextUtils.TruncateAt.END);
         t.setShadowLayer(dp(4),0,1,0xff0a0817);return t;
     }
     private LinearLayout slotView(Slot slot,boolean dock){
         Entry e=slot.members.get(0);
         if(slot.id.isEmpty())return tile(e,true,dock);
-        LinearLayout item=column();item.setGravity(Gravity.CENTER);pad(item,2,7);
+        LinearLayout item=column();item.setGravity(Gravity.CENTER);pad(item,2,2);
         item.setContentDescription("Папка "+slot.label());
         int side=iconPx(dock?dockSize:columns());
         LinearLayout mosaic=column();mosaic.setGravity(Gravity.CENTER);
@@ -262,18 +334,18 @@ public class MainActivity extends Screen {
             mosaic.addView(r,box(-2,-2,0));
         }
         item.addView(mosaic,box(side,side,0));
-        if(!dock&&prefs.getBoolean("labels",true))item.addView(caption(slot.label()),box(-1,-2,5));
+        if(!dock&&prefs.getBoolean("labels",true))item.addView(caption(slot.label()),box(-1,-2,3));
         touch(item,0,16,false);
         item.setOnClickListener(v->folderPopup(slot));
         item.setOnLongClickListener(v->{nameFolder(slot.id,null);return true;});
         return item;
     }
     private LinearLayout tile(Entry app,boolean home,boolean dock){
-        LinearLayout item=column();item.setGravity(Gravity.CENTER);pad(item,2,7);
+        LinearLayout item=column();item.setGravity(Gravity.CENTER);pad(item,2,home?2:7);
         item.setContentDescription(app.label);
         int size=iconPx(dock?dockSize:columns());
         item.addView(image(app,size),box(size,size,0));
-        if(!dock&&(!home||prefs.getBoolean("labels",true)))item.addView(caption(app.label),box(-1,-2,5));
+        if(!dock&&(!home||prefs.getBoolean("labels",true)))item.addView(caption(app.label),box(-1,-2,3));
         if(home){
             touch(item,0,16,false);
             item.setOnClickListener(v->launch(app));
@@ -327,6 +399,7 @@ public class MainActivity extends Screen {
                 SharedPreferences.Editor editor=prefs.edit();
                 for(int i=0;i<checked.length;i++)if(checked[i]){
                     Entry e=list.get(i);if(!pins.contains(e))pins.add(e);
+                    editor.remove("drawer."+e.id.flattenToString());
                     editor.putString("folder."+e.id.flattenToString(),slot.id);
                 }
                 editor.apply();save();home();
@@ -334,7 +407,7 @@ public class MainActivity extends Screen {
     }
     private void assign(Entry e,String id){
         if(!pins.contains(e))pins.add(e);
-        prefs.edit().putString("folder."+e.id.flattenToString(),id).apply();
+        prefs.edit().remove("drawer."+e.id.flattenToString()).putString("folder."+e.id.flattenToString(),id).apply();
         save();layoutPins();if(!drawer)home();else note("Рабочий стол обновлён");
     }
     private void nameFolder(String id,Entry entry){
@@ -363,7 +436,8 @@ public class MainActivity extends Screen {
         LinkedHashMap<String,Runnable> items=new LinkedHashMap<>();
         items.put(idx<0?"Закрепить на рабочем столе":"Убрать с рабочего стола",()->{
             if(idx<0)pins.add(e);else pins.remove(e);
-            prefs.edit().remove("folder."+e.id.flattenToString()).apply();
+            prefs.edit().remove("folder."+e.id.flattenToString())
+                .putBoolean("drawer."+e.id.flattenToString(),idx>=0).apply();
             save();if(!drawer)home();else note(idx<0?"Закреплено":"Убрано с рабочего стола");
         });
         if(idx!=0||!folder(e).isEmpty())items.put(prefs.getBoolean("dock",true)?"В начало дока":"В начало",()->{
@@ -432,6 +506,7 @@ public class MainActivity extends Screen {
             public void afterTextChanged(Editable value){}
             public void onTextChanged(CharSequence t,int a,int b,int c){filter();}
         });
+        title.setFocusableInTouchMode(true);title.requestFocus();
         search.setSaveEnabled(false);search.setText(query);
         filter();animatePage(0,30);
     }
@@ -496,7 +571,7 @@ public class MainActivity extends Screen {
         }
     }
     private float x0,y0,midX,midY,span,tapX,tapY;
-    private long lastTap;
+    private long lastTap,capsuleTap;
     private boolean multi,consume,canUp,canDown;
     private float distance(MotionEvent e){
         return (float)Math.hypot(e.getX(1)-e.getX(0),e.getY(1)-e.getY(0));
@@ -506,10 +581,16 @@ public class MainActivity extends Screen {
         super.dispatchTouchEvent(c);c.recycle();
     }
     @Override public boolean dispatchTouchEvent(MotionEvent e){
+        if(cover!=null&&cover.showing())return super.dispatchTouchEvent(e);
         int a=e.getActionMasked();
         if(a==MotionEvent.ACTION_DOWN){
             consume=multi=false;
             x0=e.getX();y0=e.getY();
+            if(drawer&&!secret&&capsuleTap!=0&&e.getEventTime()-capsuleTap<ViewConfiguration.getDoubleTapTimeout()
+                    &&Math.hypot(x0-tapX,y0-tapY)<dp(36)){
+                capsuleTap=0;consume=true;findApps();return true;
+            }
+            capsuleTap=0;
             canUp=desktop==null||!desktop.canScrollVertically(1);
             canDown=desktop==null||!desktop.canScrollVertically(-1);
         }

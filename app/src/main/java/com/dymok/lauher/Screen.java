@@ -11,8 +11,8 @@ import android.widget.*;
 
 abstract class Screen extends Activity {
     static final int LIGHT = 0xfff7f6fe, DIM = 0xffd0cfe4, INK = 0xff151328;
-    static final int[] TINT = {0xffcfbaff,0xff85e5db,0xffffbf99,0xffffb1d3,0xffdee4f3};
-    static final String[] NAMES = {"Аметист","Океан","Закат","Роза","Графит"};
+    static final int[] TINT = {0xff9edbff,0xff85e5db,0xffffbf99,0xffffb1d3,0xffdee4f3};
+    static final String[] NAMES = {"Лазурь","Океан","Закат","Роза","Графит"};
     SharedPreferences prefs;
     int theme, accent;
     FrameLayout base;

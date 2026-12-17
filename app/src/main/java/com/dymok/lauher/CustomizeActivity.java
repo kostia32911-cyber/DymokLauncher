@@ -23,7 +23,7 @@ public final class CustomizeActivity extends Screen {
     static final String[] SECRET = {"Двумя пальцами вверх","Двумя пальцами вниз",
         "Двумя пальцами влево","Двумя пальцами вправо","Касание двумя пальцами"};
 
-    private LinearLayout panel, group;
+    private LinearLayout panel, group, rowChoices;
     private ScrollView scroll;
     private Sample sample;
     private boolean gestures;
@@ -119,13 +119,13 @@ public final class CustomizeActivity extends Screen {
 
         section("Рабочий стол");
         count("Столбцы","columns",4,3,6);
-        count("Ряды","rows",3,1,5);
-        toggle("Часы на главном","clock",true);
+        count("Ряды","rows",prefs.getBoolean("clock",false)?4:6,1,6);
+        toggle("Часы на главном","clock",false);
         toggle("Подписи значков","labels",true);
 
         section("Значки");
-        slider("Размер","iconSize",54,34,68,1,"");
-        slider("Скругление","iconRadius",16,0,36,1,"");
+        slider("Размер","iconSize",60,34,68,1,"");
+        slider("Скругление","iconRadius",14,0,36,1,"");
         toggle("Нижняя панель","dock",true);
         count("Мест на панели","dockCount",4,3,5);
 
@@ -137,7 +137,7 @@ public final class CustomizeActivity extends Screen {
 
     private void refreshSample() {
         sample.setBackground(glass(27));
-        sample.folder=glassPanel(prefs.getInt("iconRadius",16),prefs.getInt("folderGlass",65));
+        sample.folder=glassPanel(prefs.getInt("iconRadius",14),prefs.getInt("folderGlass",65));
         sample.invalidate();
     }
 
@@ -154,6 +154,8 @@ public final class CustomizeActivity extends Screen {
         toggle.setOnCheckedChangeListener((button,checked)->{
             prefs.edit().putBoolean(key,checked).apply();
             if("eco".equals(key) && wallpaper!=null) wallpaper.resume();
+            if("clock".equals(key) && rowChoices!=null && !prefs.contains("rows"))
+                highlight(rowChoices,checked?3:5);
             refreshSample();
         });
         group.addView(toggle,box(-1,-2,3));
@@ -177,6 +179,7 @@ public final class CustomizeActivity extends Screen {
             if(i>low) p.setMarginStart(dp(6));
             choices.addView(item,p);
         }
+        if("rows".equals(key))rowChoices=choices;
         highlight(choices,prefs.getInt(key,fallback)-low);
         group.addView(choices,box(-1,-2,7));
     }
@@ -277,8 +280,8 @@ public final class CustomizeActivity extends Screen {
             boolean dock=prefs.getBoolean("dock",true);
             int items=dock?prefs.getInt("dockCount",4):prefs.getInt("columns",4);
             float cell=(getWidth()-dp(16))/(float)Math.max(1,items);
-            float size=Math.max(1,Math.min(cell-dp(6),dp(prefs.getInt("iconSize",54))));
-            float radius=Math.min(size*.5f,dp(prefs.getInt("iconRadius",16)));
+            float size=Math.max(1,Math.min(cell-dp(6),dp(prefs.getInt("iconSize",60))));
+            float radius=Math.min(size*.5f,dp(prefs.getInt("iconRadius",14)));
             for(int i=0;i<items;i++) {
                 c.save();
                 c.translate(dp(8)+cell*(i+.5f)-size/2,(getHeight()-size)/2);

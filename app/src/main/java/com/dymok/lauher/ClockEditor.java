@@ -3,6 +3,10 @@ package com.dymok.lauher;
 import android.app.AlertDialog;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.view.*;
@@ -17,7 +21,7 @@ public final class ClockEditor extends Screen {
     };
     private static final String[] STYLES = {
         "Средний","Тончайший","Лёгкий","Плотный","Узкий","Сжатый жирный",
-        "Книжный","Курсив","Моно","Моно жирный","Наклонный","Плотный наклонный"
+        "Книжный","Курсив","Моно","Моно жирный","Наклонный","Плотный наклонный","Скруглённый"
     };
     private boolean lock;
     private String prefix;
@@ -67,31 +71,34 @@ public final class ClockEditor extends Screen {
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackground(shape(0xd817172b,30,true));
+        scroll.setBackground(glass(30));
         panel = column();
         panel.setPadding(dp(18),dp(17),dp(18),dp(26));
         scroll.addView(panel,new ScrollView.LayoutParams(-1,-2));
         body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
 
-        group("Шрифт",0);
+        if(lock)panel.addView(action("Вернуть стеклянные часы",false,this::resetClock),box(-1,-2,0));
+        group("Шрифт",lock?12:0);
         fonts();
         slider("Размер","size",38,180,ClockFace.defaultSize(lock));
-        slider("Толщина","weight",0,100,12);
+        slider("Высота цифр, %","height",70,215,ClockFace.defaultHeight(lock));
+        slider("Толщина","weight",0,100,ClockFace.defaultWeight(lock));
         group("Цвет и свет",22);
         palette();
-        options("effect",1,"Матовый","Тень","Стекло","Неон");
+        options("effect",ClockFace.defaultEffect(lock),"Матовый","Тень","Стекло","Неон");
+        slider("Непрозрачность, %","opacity",15,100,100);
         group("Время",22);
         options("layout",0,"В строку","В два ряда");
         options("format",0,"24 часа","12 часов");
         group("Дата",22);
         options("date",lock?1:2,"Скрыть","Сверху","Снизу");
         options("dateStyle",0,"День недели","Месяц","Цифры");
-        slider("Размер даты","dateSize",10,30,17);
+        slider("Размер даты","dateSize",10,30,ClockFace.defaultDateSize(lock));
         group("Положение",22);
         horizontal = slider("По горизонтали","x",0,100,50);
         vertical = slider("По вертикали","y",0,100,ClockFace.defaultY(lock));
         panel.addView(action("По центру",false,()->position(50,50,true)),box(-1,-2,10));
-        panel.addView(action("Вернуть начальный вид",false,this::resetClock),box(-1,-2,12));
+        if(!lock)panel.addView(action("Вернуть начальный вид",false,this::resetClock),box(-1,-2,12));
     }
     private void group(String name,int top) {
         TextView v = text(name,18,LIGHT,true);
@@ -115,19 +122,39 @@ public final class ClockEditor extends Screen {
             touch(t,on?accent:0x19ffffff,radius,!on);
         }
     }
+    private TextView roundedSample() {
+        return new TextView(this){
+            final Path path=ClockFace.rounded("09",ClockFace.defaultWeight(true));
+            final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+            final RectF rect=new RectF();
+            @Override protected void onDraw(Canvas canvas){
+                path.computeBounds(rect,true);
+                float factor=Math.min(getWidth()*.66f/rect.width(),getHeight()*.6f/rect.height());
+                int saved=canvas.save();
+                canvas.translate(getWidth()*.5f,getHeight()*.5f);
+                canvas.scale(factor,factor);
+                canvas.translate(-rect.centerX(),-rect.centerY());
+                paint.setColor(getCurrentTextColor());
+                canvas.drawPath(path,paint);
+                canvas.restoreToCount(saved);
+            }
+        };
+    }
     private void fonts() {
         LinearLayout list = strip();
         for(int i=0;i<ClockFace.FONT_COUNT;i++) {
-            final int choice = i;
-            TextView t = text("09",31,LIGHT,false);
-            t.setTypeface(ClockFace.font(i));
-            t.setContentDescription(STYLES[i]);
-            t.setOnClickListener(v->{ save("font",choice); highlight(list,choice,18); });
+            final int choice = lock?(i==0?ClockFace.ROUND:i-1):i;
+            final int index = i;
+            TextView t = choice==ClockFace.ROUND?roundedSample():text("09",31,LIGHT,false);
+            t.setTypeface(ClockFace.font(choice));
+            t.setContentDescription(STYLES[choice]);
+            t.setOnClickListener(v->{ save("font",choice); highlight(list,index,18); });
             LinearLayout.LayoutParams lp = box(dp(64),dp(58),0);
             lp.setMarginEnd(dp(8));
             list.addView(t,lp);
         }
-        int current = Math.max(0,Math.min(ClockFace.FONT_COUNT-1,read("font",0)));
+        int selected = Math.max(0,Math.min(ClockFace.FONT_COUNT-1,read("font",ClockFace.defaultFont(lock))));
+        int current = lock?(selected==ClockFace.ROUND?0:selected+1):selected;
         highlight(list,current,18);
         list.post(()->((HorizontalScrollView)list.getParent()).scrollTo(
                 Math.max(0,list.getChildAt(current).getLeft()-dp(70)),0));
@@ -290,7 +317,7 @@ public final class ClockEditor extends Screen {
     }
     private void resetClock() {
         new AlertDialog.Builder(this).setTitle("Сбросить вид часов?")
-                .setMessage(lock?"Изменятся только часы блокировки.":"Изменятся только часы на главном экране.")
+                .setMessage(lock?"Вернётся исходный стиль с крупными скруглёнными цифрами и датой над ними. Обои и часы на рабочем столе сохранятся.":"Изменятся только часы на главном экране.")
                 .setNegativeButton("Отмена",null)
                 .setPositiveButton("Сбросить",(dialog,id)->{
                     android.content.SharedPreferences.Editor edit = prefs.edit();

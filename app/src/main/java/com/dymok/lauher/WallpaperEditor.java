@@ -32,7 +32,7 @@ public final class WallpaperEditor extends Screen {
         scroll.addView(page,new ScrollView.LayoutParams(-1,-2));
 
         LinearLayout bar=row();
-        TextView title=text(lock?"Заставка":"Обои",29,LIGHT,true);
+        TextView title=text(lock?"Блокировка":"Обои",29,LIGHT,true);
         title.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         title.setLetterSpacing(-0.035f);
         title.setShadowLayer(dp(8),0,1,0xaa000000);
@@ -66,7 +66,7 @@ public final class WallpaperEditor extends Screen {
         panel.removeAllViews();
         String uri=prefs.getString(key+"uri","");
         boolean custom=!uri.isEmpty(), moving=prefs.getBoolean(key+"video",false);
-        panel.addView(label(lock?"После разблокировки":"Рабочий стол",21,LIGHT,true),box(-1,-2,0));
+        panel.addView(label(lock?"Обои блокировки":"Рабочий стол",21,LIGHT,true),box(-1,-2,0));
         status=label(custom ? (moving ? "Видео без звука" : "Фото с устройства") : "Фон темы «"+NAMES[theme]+"»",14,accent,true);
         panel.addView(status,box(-1,-2,4));
         LinearLayout choices=row();
@@ -98,21 +98,32 @@ public final class WallpaperEditor extends Screen {
             rule.setBackgroundColor(0x24ffffff);
             panel.addView(rule,box(-1,dp(1),15));
             Switch welcome=new Switch(this);
-            welcome.setText("Показывать заставку");
+            welcome.setText("Показывать на экране блокировки");
             welcome.setTextColor(LIGHT);
             welcome.setTextSize(16);
             welcome.setSwitchPadding(dp(8));
             welcome.setMinHeight(dp(50));
-            welcome.setChecked(prefs.getBoolean("welcome",false));
+            welcome.setChecked(prefs.getBoolean("lock.enabled",false));
             welcome.setThumbTintList(new ColorStateList(new int[][]{
                     {android.R.attr.state_checked},{}},new int[]{accent,DIM}));
-            welcome.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("welcome",on).apply());
+            welcome.setOnCheckedChangeListener((v,on)->prefs.edit().putBoolean("lock.enabled",on).apply());
             panel.addView(welcome,box(-1,-2,5));
-            panel.addView(label("Заставка с твоими часами появится при возврате в Дымок после выключения экрана. Защита и часы Android останутся системными.",13,DIM,false),box(-1,-2,1));
+            panel.addView(label("Выключи экран с рабочего стола Dымка. При пробуждении появятся часы. Смахни вверх для разблокировки через Android. В других приложениях и на некоторых прошивках останется системный экран.",13,DIM,false),box(-1,-2,1));
+            Switch actions=new Switch(this);
+            actions.setText("Кнопки камеры и фонарика");
+            actions.setTextColor(LIGHT);actions.setTextSize(16);actions.setSwitchPadding(dp(8));
+            actions.setMinHeight(dp(50));actions.setChecked(prefs.getBoolean("lock.actions",true));
+            actions.setOnCheckedChangeListener((btn,on)->prefs.edit().putBoolean("lock.actions",on).apply());
+            panel.addView(actions,box(-1,-2,7));
+            if(checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                Button allow=button("Разрешить камеру и фонарик",false);
+                allow.setOnClickListener(v->requestPermissions(new String[]{android.Manifest.permission.CAMERA},96));
+                panel.addView(allow,box(-1,-2,4));
+            }
             Button clock=button("Настроить часы",false);
             clock.setOnClickListener(v->startActivity(new Intent(this,ClockEditor.class).putExtra("lock",true)));
             panel.addView(clock,box(-1,-2,13));
-            Button preview=button("Посмотреть заставку",true);
+            Button preview=button("Предпросмотр блокировки",true);
             preview.setOnClickListener(v->startActivity(new Intent(this,LockActivity.class)));
             panel.addView(preview,box(-1,-2,9));
             if (custom) {
@@ -121,12 +132,16 @@ public final class WallpaperEditor extends Screen {
                 panel.addView(set,box(-1,-2,9));
             }
         } else {
-            Button lockEditor=button("Заставка и блокировка",false);
+            Button lockEditor=button("Экран блокировки",false);
             lockEditor.setOnClickListener(v->startActivity(new Intent(this,WallpaperEditor.class).putExtra("lock",true)));
             panel.addView(lockEditor,box(-1,-2,15));
         }
     }
 
+    @Override public void onRequestPermissionsResult(int code,String[] names,int[] results){
+        super.onRequestPermissionsResult(code,names,results);
+        if(code==96)controls();
+    }
     private void effect(String name,boolean blur) {
         boolean disabled=blur && prefs.getBoolean("eco",false);
         String field=key+(blur?"blur":"shade");
